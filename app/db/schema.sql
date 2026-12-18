@@ -624,3 +624,8 @@ CREATE TABLE IF NOT EXISTS bonus_observations (
     PRIMARY KEY(point_id,sale_id),
     FOREIGN KEY(point_id,sale_id) REFERENCES sales(point_id,sale_id)
 );
+
+CREATE TABLE IF NOT EXISTS core_transfers (
+ number text PRIMARY KEY, digest text NOT NULL, state text NOT NULL,
+ remote_id text, created_at timestamptz NOT NULL DEFAULT now()
+);

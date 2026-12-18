@@ -1,2 +1,2 @@
-APP_VERSION = "0.3.59"
-BUILD_TAG = "warehouse-read-probe"
+APP_VERSION = "0.3.60"
+BUILD_TAG = "manual-transfers"
