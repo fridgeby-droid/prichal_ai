@@ -1,2 +1,2 @@
-APP_VERSION = "0.3.57"
-BUILD_TAG = "purchase-loyalty-reports"
+APP_VERSION = "0.3.58"
+BUILD_TAG = "warehouse-read-probe"

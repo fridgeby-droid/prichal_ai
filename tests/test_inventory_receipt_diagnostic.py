@@ -58,7 +58,7 @@ def test_document_request_wire_bytes_and_charset(monkeypatch):
     monkeypatch.setattr(d.source.saby_client,'_authenticate',auth)
     monkeypatch.setattr(d.source.saby_client,'_request',request)
     result=asyncio.run(d.diagnose('2026-11-13','УТ-121230'))
-    assert result['status']=='NOT_FOUND' and result['diagnostic_revision']==5
+    assert result['status']=='NOT_FOUND' and result['diagnostic_revision']==6
     wire=httpx.Request('POST',d.source.DOC_URL,**sent[0])
     assert wire.headers['content-type']=='application/json-rpc;charset=utf-8'
     assert int(wire.headers['content-length'])==len(wire.content)
