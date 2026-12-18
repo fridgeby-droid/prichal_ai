@@ -1,2 +1,2 @@
-APP_VERSION = "0.3.60"
-BUILD_TAG = "manual-transfers"
+APP_VERSION = "0.3.61"
+BUILD_TAG = "core-metrics"

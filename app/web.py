@@ -79,6 +79,8 @@ app = FastAPI(
 )
 
 
+from app.metrics_api import router as metrics_router
+app.include_router(metrics_router)
 app.include_router(core_api_router)
 app.include_router(price_lists_api_router)
 from app.transfers import router as transfer_router

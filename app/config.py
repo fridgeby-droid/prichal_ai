@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     # Several Saby cash shifts may belong to one paid employee work shift.
     work_shift_merge_gap_hours: float = 4.0
 
+    core_metrics_api_key: SecretStr = SecretStr("")
     core_directory_api_key: SecretStr = SecretStr("")
     core_price_lists_api_key: SecretStr = SecretStr("")
     # Independent from retail sync: RC may publish supplier assortments.
