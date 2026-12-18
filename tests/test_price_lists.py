@@ -369,3 +369,12 @@ def test_upstream_validator_avoids_second_download(monkeypatch):
     first = asyncio.run(s.download_image(token))
     assert asyncio.run(s.download_image(token)) == first
 
+
+def test_card_code_is_text_and_changes_revision(monkeypatch):
+    results=[]
+    for code in ("00А1", "00А2", None):
+        mock_pages(monkeypatch,[page([product(nomNumber=code)])])
+        result=asyncio.run(s.get_price("23109","66"))
+        assert result["products"][0]["nom_number"]==code
+        results.append(result["revision"])
+    assert len(set(results))==3

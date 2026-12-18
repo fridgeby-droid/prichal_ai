@@ -60,6 +60,16 @@ class ExportError(Exception):
         super().__init__(code)
 
 
+def nom_number(value):
+    if value is None or value == "":
+        return None
+    if type(value) is int:
+        value = str(value)
+    if not isinstance(value, str) or not value.isprintable() or len(value) > 255 or value.strip() != value:
+        raise ExportError("INVALID_NOM_NUMBER")
+    return value
+
+
 def identifier(value):
     if type(value) not in (int, str) or not re.fullmatch(r"[0-9]{1,20}", str(value)):
         raise ExportError()
@@ -255,6 +265,7 @@ async def get_price(point, price_id):
             # Validate before deduplication, including non-string references.
             images = [image_locator(image) for image in images]
             item = {"id": identifier(row.get("id")), "name": text_field(row, "name"),
+                    "nom_number": nom_number(row.get("nomNumber")),
                     "unit": text_field(row, "unit"),
                     "images": [image_descriptor(image, point) for image in dict.fromkeys(images)]}
             old = products.get(item["id"])
