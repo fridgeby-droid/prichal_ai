@@ -33,3 +33,22 @@ def test_protection_cache_and_refresh(monkeypatch):
         assert c.get(url+'?refresh=true').status_code==200
         assert load.await_count==2
         assert c.get(url+'?period=all').status_code==422
+
+def test_operations(monkeypatch):
+    from unittest.mock import MagicMock
+    cfg=SimpleNamespace(core_metrics_api_key=SecretStr('x'*40),business_tz='Asia/Yekaterinburg',business_day_start_hour=8)
+    monkeypatch.setattr(m,'get_settings',lambda:cfg)
+    pool=MagicMock()
+    db=MagicMock()
+    pool.acquire.return_value.__aenter__.return_value=db
+    db.fetch=AsyncMock(return_value=[dict(point='1',day='2026-01-01',revenue='50',checks=2)])
+    db.fetchval=AsyncMock(return_value=None)
+    monkeypatch.setattr(m,'pool',lambda:pool)
+    app=FastAPI()
+    app.include_router(m.router)
+    with TestClient(app) as c:
+        path='/api/v1/core/operations'
+        assert c.get(path).status_code==401
+        res=c.get(path,headers={'Authorization':'Bearer '+'x'*40})
+        assert res.json()['complete'] and res.json()['rows'][0]['checks']==2
+        assert (db.fetch.await_args.args[2]-db.fetch.await_args.args[1]).days==43

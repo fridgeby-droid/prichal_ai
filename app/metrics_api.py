@@ -83,3 +83,25 @@ async def metrics(response: Response, period: Literal["today","yesterday","week"
                           timezone=cfg.business_tz, generated=datetime.now(zone), **data)
             _cache[period] = monotonic(), result
         return result
+
+# One compact ledger for the network dashboard. No customer or cashier details.
+DAILY = """
+SELECT p.point_id::text AS point, p.business_date AS day,
+       SUM(ABS(p.amount))::text AS revenue, COUNT(*) AS checks
+FROM retail_sale_payments p JOIN retail_sales s USING(point_id,sale_id)
+WHERE NOT s.deleted AND NOT p.is_return AND p.business_date BETWEEN $1 AND $2
+GROUP BY 1,2 ORDER BY 1,2
+"""
+
+@router.get('/operations',dependencies=[Depends(authorize)])
+async def operations(response: Response):
+    response.headers['Cache-Control']='no-store'
+    cfg=get_settings()
+    now=datetime.now(ZoneInfo(cfg.business_tz))
+    day=(now-timedelta(hours=cfg.business_day_start_hour)).date()
+    async with pool().acquire() as conn:
+        async with conn.transaction(isolation='repeatable_read',readonly=True):
+            rows=await conn.fetch(DAILY,day-timedelta(days=43),day)
+            sync=await conn.fetchval("""SELECT MAX(finished_at) FROM sync_runs
+                WHERE status='OK' AND date_from <= $1 AND date_to >= $1""",day)
+    return dict(version=1,day=day,generated=now,last_sync=sync,complete=True,rows=[dict(r) for r in rows])

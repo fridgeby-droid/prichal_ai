@@ -81,6 +81,12 @@ app = FastAPI(
 
 from app.metrics_api import router as metrics_router
 app.include_router(metrics_router)
+from app.performance_api import router as performance_router
+app.include_router(performance_router)
+from app.targets_api import router as targets_router
+app.include_router(targets_router)
+from app.achievements_api import router as achievements_router
+app.include_router(achievements_router)
 app.include_router(core_api_router)
 app.include_router(price_lists_api_router)
 from app.transfers import router as transfer_router
