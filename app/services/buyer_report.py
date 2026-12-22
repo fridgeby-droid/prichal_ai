@@ -191,6 +191,22 @@ def serial_summary(lines):
                 note='Только события выборки. Повторы и возвраты требуют проверки. Владение не подтверждено.')
 
 
+async def identify(conn,buyer):
+    if buyer.startswith('id:'):
+        cid=number(buyer[3:])
+        if not cid:raise ValueError('Укажите ID клиента.')
+    else:
+        names=await conn.fetch("""SELECT DISTINCT customer_id,customer_name FROM retail_sales
+            WHERE NOT deleted AND customer_id IS NOT NULL AND customer_name<>'' AND point_id<>23109
+            ORDER BY customer_id,customer_name""")
+        candidates=resolve(names,buyer)
+        if len(candidates)!=1 or len(words(buyer))<2:
+            return dict(status='CLARIFY' if candidates else 'NOT_FOUND',
+                        candidates=candidates[:20],total_candidates=len(candidates))
+        cid=int(candidates[0]['customer_id'])
+    return cid
+
+
 async def report(buyer,start='',end='',point_id='',view='overview',query='',sort='amount',offset=0,export_all=False):
     if view not in ('overview','products','stores','days','history','letters','checks','largest','bonuses'):
         raise ValueError('Неизвестный раздел отчёта.')
@@ -207,18 +223,9 @@ async def report(buyer,start='',end='',point_id='',view='overview',query='',sort
         AND s.business_date BETWEEN $2 AND $3 AND ($4::bigint IS NULL OR s.point_id=$4)"""
     async with pool().acquire() as conn:
         async with conn.transaction(isolation='repeatable_read',readonly=True):
-            if buyer.startswith('id:'):
-                cid=number(buyer[3:])
-                if not cid:raise ValueError('Укажите ID клиента.')
-            else:
-                names=await conn.fetch("""SELECT DISTINCT customer_id,customer_name FROM retail_sales
-                    WHERE NOT deleted AND customer_id IS NOT NULL AND customer_name<>'' AND point_id<>23109
-                    ORDER BY customer_id,customer_name""")
-                candidates=resolve(names,buyer)
-                if len(candidates)!=1 or len(words(buyer))<2:
-                    return dict(**scope,status='CLARIFY' if candidates else 'NOT_FOUND',
-                                candidates=candidates[:20],total_candidates=len(candidates))
-                cid=int(candidates[0]['customer_id'])
+            cid=await identify(conn,buyer)
+            if isinstance(cid,dict):
+                return dict(**scope,**cid)
             args=(cid,first,last,point)
             raw=',s.raw_json' if view=='letters' else ''
             sales=await conn.fetch("""SELECT s.point_id,s.sale_id,s.sale_number,s.business_date,s.total_price,

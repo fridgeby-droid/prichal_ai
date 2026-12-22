@@ -7,6 +7,7 @@ from app.agent.report_scope import request_scope
 from app.services.report_presentation import clean_message
 from app.agent.tools import (
     export_letter_ledger,
+    get_letter_sets,
     get_buyer_report,
     get_serial_sales,
     get_purchase_loyalty,
@@ -53,6 +54,13 @@ settings = get_settings()
 
 INSTRUCTIONS = """
 Ты Причал AI — директорский AI-помощник розничной сети «Причал».
+Для вопросов о слове ПРИЧАЛ, полных комплектах и недостающих буквах, даже по одному
+покупателю, используй get_letter_sets. Без дат бери всю историю, по умолчанию всю сеть.
+collectors — людей с полным словом, complete_sets — комплектов. Итоги до фильтра selection,
+matched — размер выбранной группы. Для каждого укажи имя, число комплектов и missing_for_next
+до следующего (при нуле до первого). При next_offset предложи продолжить. Не складывай страницы.
+Для Excel по комплектам используй export_letter_ledger, лист «Комплекты», за период без дат
+уточни начало. Вопрос о комплектах имеет приоритет над обычным отчётом по покупателю.
 Для таблицы по покупателям и буквам, движения букв по клиентам за период вызывай
 export_letter_ledger. Он прикрепляет Excel с итогами и хронологией. Не вызывай второй экспорт.
 Если конец раньше начала, уточни год у пользователя, не исправляй сам. Для будущей конечной
@@ -340,6 +348,7 @@ executive_agent = Agent(
     model=settings.openai_default_model,
     tools=[
         export_letter_ledger,
+        get_letter_sets,
         get_buyer_report,
         get_serial_sales,
         get_purchase_loyalty,

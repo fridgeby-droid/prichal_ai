@@ -23,9 +23,24 @@ def _dump(data: dict | list) -> str:
 
 
 @tool
+async def get_letter_sets(date_from: str='',date_to: str='',point_id: str='network',
+                          buyer: str='',selection: str='all',offset: int=0) -> str:
+    """Кто собрал слово ПРИЧАЛ, число полных комплектов и каких букв не хватает до следующего.
+    selection all все, complete собрали хотя бы один, incomplete нет полного, one_short одна до первого.
+    buyer пусто для всех или ФИО либо id:123. Даты YYYY-MM-DD включительно, пустые — вся история.
+    point_id network или ID магазина. offset для продолжения по 25 покупателей. Только личный чат.
+    """
+    from app.services.letter_ledger import collection_report
+    point=resolve_point(point_id)
+    result=await collection_report(date_from,date_to,point,buyer,selection,offset,request_scope.get() or {})
+    remember_report('unsupported',{'kind':'letter_sets','point_id':point})
+    return _dump(validate_scope(result,point))
+
+
+@tool
 async def export_letter_ledger(date_from: str,date_to: str,point_id: str='network') -> str:
     """Создать таблицу Excel по всем покупателям и буквам П Р И Ч А Л за период.
-    Итоги по клиентам и хронология движения с серийными номерами, магазинами и продавцами.
+    Комплекты ПРИЧАЛ, недостающие буквы, итоги по клиентам и хронология движения с серийными номерами, магазинами и продавцами.
     Обе даты YYYY-MM-DD включительно. point_id network или точный ID. Только личный чат.
     Файл уже прикрепляется этим инструментом, второй экспорт не требуется.
     """

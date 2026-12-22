@@ -21,7 +21,8 @@ def test_book():
     data,stats=m.workbook(rows,date(2026,12,1),date(2027,1,16),'Сеть')
     assert stats['customers']==2 and stats['unidentified_sales']==2 and stats['sold']==6
     book=load_workbook(BytesIO(data))
-    a,b=book.worksheets
+    a,b,c=book.worksheets
+    assert c.title=="Комплекты" and c.max_row==5
     assert a.max_row==7 and b.max_row==10
     assert a['A4'].data_type=='s' and a['G4'].value=='001, 002' and a['K4'].value=='003'
     assert [a.cell(4,i).value for i in range(3,7)]==[3,1,2,2]
@@ -63,3 +64,34 @@ def test_attachment(monkeypatch):
     assert len(state['attachments'])==1
     b=load_workbook(BytesIO(state['attachments'][0]['content']))['Движение']
     assert b['C4'].value.hour==13 and b['J4'].value=='0007'
+
+
+def test_sets():
+    rows=[line(i,str(i),letter) for i,letter in enumerate('ПРИЧАЛПРИЧАЛП')]
+    rows.extend(line(i,str(i),letter,cid='2') for i,letter in enumerate('ПРИЧАЛ',20))
+    rows.append(line(26,'25','Л',cid=None,ret=True))
+    rows.extend(line(i,str(i),letter,cid=None) for i,letter in enumerate('ПРИЧАЛ',30))
+    data,stats=m.workbook(rows,date(2026,12,1),date(2026,12,31),'Сеть')
+    assert (stats['complete_sets'],stats['collectors'],stats['one_short_first'])==(2,1,1)
+    sheet=load_workbook(BytesIO(data))['Комплекты']
+    assert sheet.max_row==5 and sheet['A4'].data_type=='s'
+    assert [c.value for c in sheet[4][1:8]]==['1',2,'Р, И, Ч, А, Л',5,13,3,2]
+    assert sheet['D5'].value=='Л' and sheet['C5'].value==0
+
+
+def test_set_filters(monkeypatch):
+    rows=[line(i,str(i),letter) for i,letter in enumerate('ПРИЧАЛ')]
+    rows+=[line(10,'5','Л',cid='2')]
+    rows.extend(line(i,str(i),cid=str(i)) for i in range(11,40))
+    async def read(*args):return rows
+    async def point(*args):return None
+    monkeypatch.setattr(m,'point_filter',point)
+    monkeypatch.setattr(m,'read_lines',read)
+    state=dict(actor=dict(private=True,user_id=1))
+    def run(selection,offset=0):
+        return asyncio.run(m.collection_report('','','','',selection,offset,state))
+    assert run('complete')['matched']==0
+    assert run('one_short')['rows'][0]['missing_for_next']==['Л']
+    assert run('all')['next_offset']==25 and len(run('all',25)['rows'])==6
+    state['actor']['private']=False
+    with pytest.raises(ValueError):run('all')

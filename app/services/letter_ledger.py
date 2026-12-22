@@ -40,7 +40,7 @@ def analyze(lines):
         letter=line['product']
         key=identity(line)
         g=groups.setdefault(key,dict(name=None,cid=line['customer_id'],sales=0,returns=0,
-            numbers={p:[] for p in PRODUCTS},issues=0,unknown=False,remaining=0,types=set()))
+            numbers={p:[] for p in PRODUCTS},issues=0,unknown=False,remaining=0,types=set(),counts=Counter()))
         if line['customer']:g['name']=line['customer']
         qty=line['quantity']
         if qty is None or qty<0 or qty!=int(qty):g['unknown']=True
@@ -69,11 +69,33 @@ def analyze(lines):
                 line['active'].append(sn)
                 g['remaining']+=1
                 g['types'].add(line['product'])
+                g['counts'][line['product']]+=1
         line['notes']=', '.join(dict.fromkeys(notes))
         if notes:
             g['issues']+=1
             exceptions+=1
     return groups,exceptions
+
+
+def collections(groups):
+    rows=[]
+    for g in groups.values():
+        if not g['cid']:
+            continue
+        counts={p[-1]:g['counts'][p] for p in PRODUCTS}
+        sets=min(counts.values())
+        missing=[letter for letter,n in counts.items() if n==sets]
+        rows.append(dict(customer_id=g['cid'],name=g['name'],counts=counts,
+                         complete_sets=sets,missing_for_next=missing,
+                         letters=g['remaining'],marked_lines=g['issues']))
+    return sorted(rows,key=lambda r:(-r['complete_sets'],len(r['missing_for_next']),
+                                     r['name'] or '',r['customer_id']))
+
+
+def totals(rows):
+    return dict(complete_sets=sum(r['complete_sets'] for r in rows),
+                collectors=sum(r['complete_sets']>0 for r in rows),
+                one_short_first=sum(not r['complete_sets'] and len(r['missing_for_next'])==1 for r in rows))
 
 
 def workbook(lines,first,last,scope):
@@ -86,7 +108,10 @@ def workbook(lines,first,last,scope):
     summary=book.active
     summary.title='Покупатели'
     detail=book.create_sheet('Движение')
-    indexes={summary:3,detail:3}
+    sets=book.create_sheet('Комплекты')
+    rows=collections(groups)
+    stats=totals(rows)
+    indexes={summary:3,detail:3,sets:3}
     def add(sheet,values):
         indexes[sheet]+=1
         for col,value in enumerate(values,1):
@@ -118,6 +143,17 @@ def workbook(lines,first,last,scope):
             cell.alignment=Alignment(wrap_text=True,vertical='center')
         sheet.row_dimensions[3].height=36
         sheet.freeze_panes='C4'
+    start(sets,f"ПРИЧАЛ · собрали {stats['collectors']} чел. · комплектов {stats['complete_sets']}",
+        ['Покупатель','ID клиента','Полных комплектов','Не хватает до следующего','Осталось собрать, шт.',
+         'Всего букв',*[p[-1] for p in PRODUCTS],'Строк с пометками'],
+        [32,17,16,26,16,13]+[8]*6+[15])
+    sets['A2']='Один комплект — по одной П, Р, И, Ч, А, Л. Учтены уникальные номера за период без найденного возврата. Без ID покупателя и спорные номера исключены.'
+    for row in rows:
+        add(sets,[clean(row['name'] or 'Не указан'),row['customer_id'],row['complete_sets'],
+                  ', '.join(row['missing_for_next']),len(row['missing_for_next']),row['letters'],
+                  *row['counts'].values(),row['marked_lines']])
+        sets.row_dimensions[indexes[sets]].height=32
+        sets.cell(indexes[sets],3).font=Font(bold=True,color='137550' if row['complete_sets'] else '526474')
     start(summary,'Проданные буквы по покупателям',
         ['Покупатель','ID клиента','Продано, шт.','Возвратные строки, шт.','Без возврата, шт.','Разных букв без возврата']+
         [p+' · проданные номера' for p in PRODUCTS]+['Строк с пометками'],[32,17,14,18,17,18]+[24]*6+[16])
@@ -142,7 +178,7 @@ def workbook(lines,first,last,scope):
         sheet.auto_filter.ref=f'A3:{get_column_letter(sheet.max_column)}{sheet.max_row}'
     out=BytesIO()
     book.save(out)
-    return out.getvalue(),dict(customers=sum(bool(g['cid']) for g in groups.values()),
+    return out.getvalue(),dict(**stats,customers=sum(bool(g['cid']) for g in groups.values()),
         unidentified_sales=sum(not g['cid'] for g in groups.values()),lines=len(lines),marked_lines=exceptions,
         sold=sum(g['sales'] for g in groups.values()) if not any(g['unknown'] for g in groups.values()) else None,
         without_observed_return=sum(g['remaining'] for g in groups.values()))
@@ -158,6 +194,16 @@ async def create(start,end,point_id,state):
     files=state.setdefault('attachments',[])
     if any(f['filename']==filename for f in files):return dict(status='FILE_READY',filename=filename)
     if len(files)>=3:raise ValueError('Не более трёх файлов за ответ.')
+    lines=await read_lines(first,last,point)
+    if not lines:return dict(status='NO_LOCAL_RECORDS',point_id=point_id or None)
+    content,stats=await asyncio.to_thread(workbook,lines,first,last,'Точка '+str(point) if point else 'Сеть без РЦ')
+    if len(content)>45*1024*1024:raise ValueError('Разделите период для отправки файла.')
+    files.append(dict(filename=filename,content=content))
+    return dict(status='FILE_READY',filename=filename,point_id=point_id or None,**stats)
+
+
+
+async def read_lines(first,last,point):
     tz=ZoneInfo(get_settings().business_tz)
     path=os.getenv('SERIAL_ITEM_PATH','SerialNumbers').strip()
     lines=[]
@@ -167,8 +213,35 @@ async def create(start,end,point_id,state):
                 for line in movements(row,path):
                     line['time']=row['sale_datetime'].astimezone(tz).replace(tzinfo=None) if row['sale_datetime'] else None
                     lines.append(line)
-    if not lines:return dict(status='NO_LOCAL_RECORDS',point_id=point_id or None)
-    content,stats=await asyncio.to_thread(workbook,lines,first,last,'Точка '+str(point) if point else 'Сеть без РЦ')
-    if len(content)>45*1024*1024:raise ValueError('Разделите период для отправки файла.')
-    files.append(dict(filename=filename,content=content))
-    return dict(status='FILE_READY',filename=filename,point_id=point_id or None,**stats)
+    return lines
+
+
+async def collection_report(start,end,point_id,buyer,selection,offset,state):
+    from app.services.buyer_report import identify
+    actor=state.get('actor') or {}
+    if not actor.get('private') or actor.get('user_id') not in get_settings().allowed_user_ids:
+        raise ValueError('Отчёт доступен в личном чате.')
+    filters={'all':lambda r:True,'complete':lambda r:r['complete_sets']>0,
+             'incomplete':lambda r:r['complete_sets']==0,
+             'one_short':lambda r:r['complete_sets']==0 and len(r['missing_for_next'])==1}
+    if selection not in filters or offset<0:
+        raise ValueError('Проверьте фильтр и страницу.')
+    today=datetime.now(ZoneInfo(get_settings().business_tz)).date()
+    first,last=dates(start or date.min.isoformat(),end or today.isoformat())
+    point=await point_filter(point_id)
+    scope=dict(point_id=str(point) if point else None,date_from=start or None,date_to=str(last))
+    if buyer:
+        async with pool().acquire() as conn:
+            cid=await identify(conn,buyer)
+        if isinstance(cid,dict):
+            return dict(**scope,**cid)
+    # Resolve returns and duplicate sales across customers before filtering by ID.
+    lines=await read_lines(first,last,point)
+    groups,_=analyze(lines)
+    rows=collections(groups)
+    if buyer:
+        rows=[r for r in rows if r['customer_id']==str(cid)]
+    selected=[r for r in rows if filters[selection](r)]
+    return dict(**scope,**totals(rows),status='OK' if rows else 'NO_LOCAL_RECORDS',
+                customers=len(rows),selection=selection,matched=len(selected),
+                rows=selected[offset:offset+25],next_offset=offset+25 if offset+25<len(selected) else None)
