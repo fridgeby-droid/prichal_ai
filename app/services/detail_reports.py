@@ -16,6 +16,7 @@ from app.services.report_helpers import quantity,product_totals,frequency
 PAYMENTS = '''SELECT p.point_id,p.seller_id,MAX(p.seller_name) seller_name,
  p.business_date,p.business_shift_type shift_type,
  COUNT(*) FILTER(WHERE NOT p.is_return) checks,
+ COUNT(*) FILTER(WHERE p.is_return) return_checks,
  SUM(CASE WHEN p.is_return THEN 0 ELSE ABS(p.amount) END) revenue,
  SUM(CASE WHEN p.is_return THEN ABS(p.amount) ELSE 0 END) returns,
  COUNT(*) FILTER(WHERE p.source='sale_total_fallback') fallback
@@ -26,8 +27,8 @@ PAYMENTS = '''SELECT p.point_id,p.seller_id,MAX(p.seller_name) seller_name,
  AND ($5::TEXT IS NULL OR p.business_shift_type=$5)
  GROUP BY p.point_id,p.seller_id,p.business_date,p.business_shift_type'''
 
-ITEMS = '''SELECT s.point_id,s.seller_id,MAX(s.seller_name) seller_name,
- CASE WHEN NULLIF(i.product_uuid,'') IS NOT NULL THEN 'uuid:'||i.product_uuid
+ITEM_TEMPLATE = '''SELECT s.point_id,s.seller_id,MAX(s.seller_name) seller_name,
+ {dimensions}CASE WHEN NULLIF(i.product_uuid,'') IS NOT NULL THEN 'uuid:'||i.product_uuid
  WHEN i.product_id IS NOT NULL THEN 'id:'||i.product_id::TEXT
  ELSE 'unknown:'||i.point_id::TEXT||':'||i.sale_id::TEXT||':'||i.item_key END product_key,
  MAX(i.name) name,i.unit_name unit,
@@ -43,7 +44,7 @@ ITEMS = '''SELECT s.point_id,s.seller_id,MAX(s.seller_name) seller_name,
  AND ($5::TEXT IS NULL OR s.business_shift_type=$5)
  AND ($6::TEXT IS NULL OR POSITION(LOWER($6) IN LOWER(i.name))>0
  OR i.product_id::TEXT=$6 OR i.product_uuid=$6)
- GROUP BY s.point_id,s.seller_id,product_key,i.unit_name'''
+ GROUP BY s.point_id,s.seller_id,{dimensions}product_key,i.unit_name'''
 
 BASKETS = '''SELECT s.point_id,s.sale_id,
  COUNT(i.item_key) FILTER(WHERE NOT i.refused AND NOT i.is_return) lines,
@@ -72,10 +73,22 @@ SALES = '''SELECT point_id,seller_id,MAX(seller_name) seller_name,
  AND ($5::TEXT IS NULL OR business_shift_type=$5)
  GROUP BY point_id,seller_id'''
 
-MODIFIER_SALES = '''SELECT point_id,sale_id,seller_id,seller_name,raw_json
+MODIFIER_SALES = '''SELECT point_id,sale_id,seller_id,seller_name,business_date,business_shift_type,is_return,raw_json
  FROM retail_sales WHERE NOT deleted AND business_date BETWEEN $1 AND $2
  AND ($3::BIGINT IS NULL OR point_id=$3) AND ($4::BIGINT IS NULL OR seller_id=$4)
  AND ($5::TEXT IS NULL OR business_shift_type=$5)'''
+
+
+def item_query(match, split=False):
+    item_sql=ITEM_TEMPLATE
+    if match!='contains':
+        predicate=('LOWER(i.name)=LOWER($6)' if match=='exact' else
+            "i.product_id::TEXT=$6 OR i.product_uuid=$6 OR 'id:'||i.product_id::TEXT=$6 OR 'uuid:'||i.product_uuid=$6")
+        item_sql=ITEM_TEMPLATE.replace('POSITION(LOWER($6) IN LOWER(i.name))>0\n OR i.product_id::TEXT=$6 OR i.product_uuid=$6',predicate)
+    return item_sql.format(dimensions='s.business_date,s.business_shift_type,' if split else '')
+
+
+ITEMS = item_query('contains')
 
 
 def number(value):
@@ -154,11 +167,7 @@ async def report(kind,start='',end='',point_id='',seller_id='',shift='',query=''
             payment_rows=[dict(r) for r in await conn.fetch(PAYMENTS,*args)] if kind in ('averages','trend') else []
             sale_rows=[dict(r) for r in await conn.fetch(SALES,*args)] if kind in ('averages','quantities','modifiers') else []
             sync_rows=await conn.fetch('SELECT status,started_at,finished_at FROM sync_runs ORDER BY id DESC LIMIT 1')
-            item_sql=ITEMS
-            if match!='contains':
-                predicate=('LOWER(i.name)=LOWER($6)' if match=='exact' else
-                    "i.product_id::TEXT=$6 OR i.product_uuid=$6 OR 'id:'||i.product_id::TEXT=$6 OR 'uuid:'||i.product_uuid=$6")
-                item_sql=ITEMS.replace('POSITION(LOWER($6) IN LOWER(i.name))>0\n OR i.product_id::TEXT=$6 OR i.product_uuid=$6',predicate)
+            item_sql=item_query(match)
             item_rows=[dict(r) for r in await conn.fetch(item_sql,*args,query or None)] if kind in ('quantities','basket') else []
             if kind=='modifiers':
                 item_rows=modifiers(await conn.fetch(MODIFIER_SALES,*args),query,match)
