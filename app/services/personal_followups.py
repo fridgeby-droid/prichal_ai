@@ -51,11 +51,15 @@ def preferences(state,setting,value):
     if setting=='time':
         if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',value): raise ValueError('Время: ЧЧ:ММ по Екатеринбургу.')
         state['time']=value
-    elif setting in ('enabled','morning','tasks_enabled'):
+    elif setting in ('enabled','morning','tasks_enabled','letters_enabled'):
         if value not in ('on','off'): raise ValueError('Значение: on или off')
+        previously=state['enabled'] and state.get('letters_enabled')
         state[setting]=value=='on'
-    elif setting!='status': raise ValueError('Настройка: enabled, morning, tasks_enabled, time')
-    return {'enabled':state['enabled'],'morning':state['morning'],'tasks_enabled':state['tasks_enabled'],
+        if not previously and state['enabled'] and state.get('letters_enabled'):
+            state['letters_since']=now().isoformat()
+            state.pop('letters_run',None)
+    elif setting!='status': raise ValueError('Настройка: enabled, morning, tasks_enabled, letters_enabled, time')
+    return {'letters_enabled':state.get('letters_enabled',False),'enabled':state['enabled'],'morning':state['morning'],'tasks_enabled':state['tasks_enabled'],
             'time':state['time'],'timezone':get_settings().business_tz,
             'morning_status':(state.get('morning_job') or {}).get('status')}
 
@@ -309,11 +313,16 @@ async def tick(bot):
                 # Only users who configured personal delivery; removed allowlist users are ignored.
                 async with pool().acquire() as conn:
                     keys=await conn.fetch("SELECT key FROM app_meta WHERE key LIKE $1",PREFIX+'%')
+                subscribers={}
                 for row in keys:
                     uid=int(row['key'][len(PREFIX):])
                     if uid not in get_settings().allowed_user_ids: continue
-                    job=await edit(uid,lambda s:claim(s,now()))
+                    job,watch,last=await edit(uid,lambda s:(claim(s,now()),s['enabled'] and s.get('letters_enabled'),s.get('letters_run')))
+                    if watch: subscribers[uid]=last
                     if job: await process(bot,uid,job)
+                if subscribers:
+                    from app.services.campaign import notify
+                    await notify(bot,subscribers)
         finally:
             await release_lock(guard,'SELECT pg_advisory_unlock($1)',LOCK)
 

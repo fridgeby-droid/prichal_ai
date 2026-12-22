@@ -23,6 +23,20 @@ def _dump(data: dict | list) -> str:
 
 
 @tool
+async def campaign_report(view: str,date_from: str='',date_to: str='',point_id: str='network',offset: int=0) -> str:
+    """Акция ПРИЧАЛ. stores, sellers — рейтинг по проданным буквам с возвратами отдельно,
+    daily — новые участники и комплекты без возвратов по дням, issues — строки для проверки,
+    impact — средняя сумма продажи и дни визитов за 28 дней до и после первой покупки буквы.
+    Даты YYYY-MM-DD включительно, пустые — вся история. point_id network или ID. Страница 10.
+    """
+    from app.services.campaign import report
+    point=resolve_point(point_id)
+    result=await report((request_scope.get() or {}).get('actor'),view,date_from,date_to,point,offset)
+    remember_report('unsupported',{'kind':'campaign','point_id':point})
+    return _dump(validate_scope(result,point))
+
+
+@tool
 async def get_letter_sets(date_from: str='',date_to: str='',point_id: str='network',
                           buyer: str='',selection: str='all',offset: int=0) -> str:
     """Кто собрал слово ПРИЧАЛ, число полных комплектов и каких букв не хватает до следующего.
@@ -131,7 +145,7 @@ async def export_last_report() -> str:
 
 @tool
 async def personal_notifications(setting: str = 'status', value: str = '') -> str:
-    """Личные уведомления: status; enabled/morning/tasks_enabled со значением on/off;
+    """Личные уведомления: status; enabled/morning/tasks_enabled/letters_enabled со значением on/off;
     time со значением HH:MM. Изменять только по просьбе. Получатель задан Telegram.
     """
     from app.services.personal_followups import configure

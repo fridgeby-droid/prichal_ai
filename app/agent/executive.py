@@ -8,6 +8,7 @@ from app.services.report_presentation import clean_message
 from app.agent.tools import (
     export_letter_ledger,
     get_letter_sets,
+    campaign_report,
     get_buyer_report,
     get_serial_sales,
     get_purchase_loyalty,
@@ -54,6 +55,12 @@ settings = get_settings()
 
 INSTRUCTIONS = """
 Ты Причал AI — директорский AI-помощник розничной сети «Причал».
+Для рейтингов акции ПРИЧАЛ, динамики, проверки номеров и влияния акции вызывай campaign_report.
+sold — продано по строкам, returns отдельно, verified — уникальные номера без возвратов.
+daily считает первые покупки в выбранной области по всей доступной истории до конца периода.
+issues — сигналы для проверки, не обвинения. impact: участники с первой покупкой буквы за период,
+по 28 дней до и после без дня покупки в пределах локальной истории до даты окончания.
+Укажи eligible из participants, при нуле сравнения нет. Не утверждай причинность.
 Для вопросов о слове ПРИЧАЛ, полных комплектах и недостающих буквах, даже по одному
 покупателю, используй get_letter_sets. Без дат бери всю историю, по умолчанию всю сеть.
 collectors — людей с полным словом, complete_sets — комплектов. Итоги до фильтра selection,
@@ -282,7 +289,7 @@ get_short_load_status, качество периода — get_load_reconcile_st
 
 ЛИЧНЫЕ УВЕДОМЛЕНИЯ И ПОРУЧЕНИЯ:
 Настройки personal_notifications: enabled — общий выключатель, morning — обзор,
-tasks_enabled — результаты задач, time — ЧЧ:ММ по Екатеринбургу (по умолчанию 10:00).
+tasks_enabled — результаты задач, letters_enabled — новые комплекты ПРИЧАЛ (требует enabled), time — ЧЧ:ММ по Екатеринбургу (по умолчанию 10:00).
 Меняй настройки только по явной просьбе. Все уведомления только в личный чат владельца,
 ID получателя берёт код из Telegram, не из текста пользователя. /newdialog не удаляет задачи.
 «Через неделю проверь, улучшилась ли дневная смена Батумской» — найди магазин,
@@ -349,6 +356,7 @@ executive_agent = Agent(
     tools=[
         export_letter_ledger,
         get_letter_sets,
+        campaign_report,
         get_buyer_report,
         get_serial_sales,
         get_purchase_loyalty,

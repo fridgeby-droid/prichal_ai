@@ -14,7 +14,7 @@ from app.bot import menu_reports as reports
 
 router=Router(name='button_menu')
 logger=logging.getLogger(__name__)
-SECTIONS={'network':'📊 Обзор сети','stores':'🏪 Магазины','sellers':'👥 Продавцы','products':'📦 Товары',
+SECTIONS={'campaign':'🎁 Акция ПРИЧАЛ','network':'📊 Обзор сети','stores':'🏪 Магазины','sellers':'👥 Продавцы','products':'📦 Товары',
           'basket':'🛒 Покупки','clients':'💳 Клиенты и бонусы','tasks':'📋 Задачи','notifications':'🔔 Уведомления','data':'⚙️ Данные'}
 ITEMS={'network':['sales','comparison','drivers','morning'],'stores':['card','sales','daynight'],
        'sellers':['averages','sellers','quantities'],'products':['products','categories','quantities','modifiers'],
@@ -74,6 +74,16 @@ async def home(message,key,state):
 async def section(message,key,s,user):
     s.pop('input',None);s['page']='section'
     name=s.get('section','network')
+    if name=='campaign':
+        from app.services.campaign import LABELS
+        prefs=await followups.configure(actor(user,message))
+        buttons=[(label,'promo',view) for view,label in LABELS.items()]
+        buttons.extend([('🏆 Собрали слово','winners','complete,0'),('🧩 Осталась одна буква','winners','one_short,0')])
+        enabled=prefs.get('letters_enabled')
+        buttons.append(('🔕 Отключить уведомления о комплектах' if enabled else '🔔 Включить уведомления о комплектах','watch','off' if enabled else 'on'))
+        if not prefs['enabled']:
+            buttons.append(('⚙️ Все уведомления выключены','section','notifications'))
+        return await show(message,key,s,SECTIONS[name]+' · сеть без РЦ',buttons)
     if name=='notifications': return await settings(message,key,s,user)
     if name=='tasks': return await task_list(message,key,s,user)
     await show(message,key,s,SECTIONS[name],[(reports.TITLES.get(r,{'morning':'🌅 Утренний обзор','status':'Статус загрузки'}.get(r,r)),'report',r) for r in ITEMS[name]])
@@ -87,6 +97,7 @@ async def settings(message,key,s,user):
     buttons=[(f"Все уведомления: {label(prefs['enabled'])}",'pref','enabled,'+('off' if prefs['enabled'] else 'on')),
              (f"Утренний обзор: {label(prefs['morning'])}",'pref','morning,'+('off' if prefs['morning'] else 'on')),
              (f"Результаты задач: {label(prefs['tasks_enabled'])}",'pref','tasks_enabled,'+('off' if prefs['tasks_enabled'] else 'on')),
+             (f"🎁 Комплекты: {label(prefs.get('letters_enabled'))}",'pref','letters_enabled,'+('off' if prefs.get('letters_enabled') else 'on')),
              (f"🕙 Время обзора: {prefs['time']}",'time','')]
     await show(message,key,s,'Личные уведомления · Екатеринбург\nОбщий выключатель сохраняет настройки и задачи.',buttons)
 
@@ -202,6 +213,45 @@ async def action(message,key,s,user,op,value):
     if op=='section':
         s.clear();s['section']=value
         return await section(message,key,s,user)
+    if op=='winners':
+        from app.services.letter_ledger import collection_report
+        selection,page=value.split(',')
+        offset=int(page)
+        data=await collection_report('','','','',selection,offset,{'actor':actor(user,message)})
+        s['page']='winners'
+        title='Собрали ПРИЧАЛ' if selection=='complete' else 'Одна буква до первого комплекта'
+        text=[f"{title} · {data['matched']} чел.",'Вся история · сеть без РЦ']
+        if data['status']!='OK': text.append('Нет записей по покупателям.')
+        for r in data['rows']:
+            suffix=f"комплектов {r['complete_sets']}" if selection=='complete' else 'нужна '+r['missing_for_next'][0]
+            text.append(f"{str(r['name'] or 'Покупатель')[:38]} · ID {r['customer_id']} · {suffix}")
+        buttons=[]
+        if offset: buttons.append(('Предыдущие','winners',f'{selection},{offset-25}'))
+        if data['next_offset']: buttons.append(('Ещё','winners',f"{selection},{data['next_offset']}"))
+        return await show(message,key,s,'\n'.join(text),buttons)
+    if op=='watch':
+        await followups.configure(actor(user,message),'letters_enabled',value)
+        return await section(message,key,s,user)
+    if op=='promo':
+        followups.require_actor(actor(user,message))
+        s.update(page='promo',promo=value)
+        if value=='impact':
+            return await show(message,key,s,'Когда покупатель впервые купил букву? Для сравнения нужны 28 дней после покупки.',
+                              [('За 90 дней','pdays','90'),('За всю историю','pdays','0')])
+        return await show(message,key,s,'Период акции · по сегодня',
+                          [('7 дней','pdays','7'),('30 дней','pdays','30'),('90 дней','pdays','90'),('Вся история','pdays','0')])
+    if op in ('pdays','pnext'):
+        from app.services import campaign
+        if op=='pdays':
+            end=followups.local(followups.now()).date()
+            s.update(pstart=str(end-timedelta(days=int(value)-1)) if int(value) else '',pend=str(end))
+        offset=int(value) if op=='pnext' else 0
+        data=await campaign.report(actor(user,message),s['promo'],s['pstart'],s['pend'],'',offset)
+        buttons=[]
+        if offset: buttons.append(('Предыдущие','pnext',str(offset-10)))
+        if data.get('next_offset'): buttons.append(('Ещё','pnext',str(data['next_offset'])))
+        buttons.append(('Другой период','promo',s['promo']))
+        return await show(message,key,s,campaign.render(data,offset),buttons)
     if op=='pref':
         setting,val=value.split(',');await followups.configure(actor(user,message),setting,val)
         return await settings(message,key,s,user)

@@ -1,2 +1,2 @@
-APP_VERSION = "0.3.67"
-BUILD_TAG = "prichal-letter-sets"
+APP_VERSION = "0.3.68"
+BUILD_TAG = "prichal-campaign"
