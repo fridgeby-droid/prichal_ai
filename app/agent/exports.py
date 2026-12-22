@@ -18,12 +18,7 @@ async def create():
     current=state.get('point_id')
     if current is not None and ('' if current=='network' else str(current))!=str(args.get('point_id') or ''):
         raise ValueError('Область диалога изменилась. Сначала получите нужный отчёт для новой области.')
-    if saved['kind']=='breakdown':
-        from app.services.sales_breakdown import report
-        data=await report(**args,export_all=True)
-        rows=[dict(section=section,**r) for section in ('rows','totals')
-              if section=='rows' or args.get('group_by')!='total' for r in data[section]]
-    elif saved['kind']=='buyer':
+    if saved['kind']=='buyer':
         from app.config import get_settings
         from app.services.buyer_report import report
         actor=state.get('actor') or {}

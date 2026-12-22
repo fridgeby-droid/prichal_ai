@@ -158,8 +158,11 @@ async def init_db(prepare_schema: bool = True) -> None:
 
     try:
         async with _pool.acquire() as conn:
-            from app.db.startup import prepare
-            await prepare(conn,schema,schema_sql)
+            async with conn.transaction():
+                # Never resolve application tables from public/Core.
+                await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+                await conn.execute(f'SET search_path TO "{schema}"')
+                await conn.execute(schema_sql)
     except BaseException:
         await close_db()
         raise

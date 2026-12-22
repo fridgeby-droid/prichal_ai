@@ -63,7 +63,7 @@ def modifiers(sales,query='',match='contains'):
             row=groups.setdefault(key,dict(point_id=sale['point_id'],seller_id=sale['seller_id'],seller_name=sale['seller_name'],
                 product_key=product_key,name=name,unit=unit,quantity=Decimal(0),return_quantity=Decimal(0),
                 revenue=Decimal(0),return_revenue=Decimal(0),unknown_return_lines=0,unknown_amount_lines=0,purchases=set()))
-            if node['is_return'] or ('is_return' in sale and sale['is_return']):
+            if node['is_return']:
                 row['return_quantity']+=abs(quantity)
                 amount=numeric(item.get('TotalPrice'))
                 if amount is None: row['unknown_return_lines']+=1

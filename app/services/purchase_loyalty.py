@@ -47,21 +47,6 @@ def finish(group,total_count,total_amount):
             'bonus_spent':group['bonus_spent'] if group['known_dec'] else None}
 
 
-def purchase_sql(op,with_bonuses=True,ordered=True):
-    fields=',b.status,b.response,(b.fingerprint=md5(s.raw_json::text)) fresh' if with_bonuses else ''
-    join='LEFT JOIN bonus_observations b USING(point_id,sale_id)' if with_bonuses else ''
-    order='ORDER BY s.total_price DESC NULLS LAST,s.point_id,s.sale_id' if ordered else ''
-    return f'''SELECT s.point_id,s.sale_id,s.sale_number,s.business_date,s.business_shift_type,s.total_price,
-        s.customer_id,s.seller_id,s.seller_name{fields}
-        FROM retail_sales s {join}
-        WHERE NOT s.deleted AND NOT s.is_return AND s.point_id<>23109
-        AND s.business_date BETWEEN $1 AND $2 AND ($3::BIGINT IS NULL OR s.point_id=$3)
-        AND ($4::BOOLEAN OR s.total_price {op} $5)
-        AND ($6::BIGINT IS NULL OR s.seller_id=$6)
-        AND ($7::TEXT='' OR s.business_shift_type=$7)
-        {order}'''
-
-
 async def report(start,end,point_id='',amount='',comparison='gt',loyalty='all',
                  operation='all',seller_id='',shift='',offset=0):
     first,last=period(start,end);point=await point_filter(point_id);seller=number(seller_id)
@@ -69,7 +54,16 @@ async def report(start,end,point_id='',amount='',comparison='gt',loyalty='all',
     if loyalty not in ('all','with_card','without_card','unknown'): raise ValueError('Неизвестная группа карт.')
     if operation not in ('all','accrual','debit'): raise ValueError('Операция all/accrual/debit.')
     if shift not in ('','DAY','NIGHT') or not 0<=offset<=10000: raise ValueError('Некорректная смена/страница.')
-    sql=purchase_sql(op)
+    sql=f'''SELECT s.point_id,s.sale_id,s.sale_number,s.business_date,s.total_price,
+        s.customer_id,s.seller_id,s.seller_name,b.status,b.response,
+        (b.fingerprint=md5(s.raw_json::text)) fresh
+        FROM retail_sales s LEFT JOIN bonus_observations b USING(point_id,sale_id)
+        WHERE NOT s.deleted AND NOT s.is_return AND s.point_id<>23109
+        AND s.business_date BETWEEN $1 AND $2 AND ($3::BIGINT IS NULL OR s.point_id=$3)
+        AND ($4::BOOLEAN OR s.total_price {op} $5)
+        AND ($6::BIGINT IS NULL OR s.seller_id=$6)
+        AND ($7::TEXT='' OR s.business_shift_type=$7)
+        ORDER BY s.total_price DESC NULLS LAST,s.point_id,s.sale_id'''
     groups={key:empty() for key in ('with_card','without_card','unknown')}
     selected=empty(); examples=[]
     async with pool().acquire() as conn:

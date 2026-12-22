@@ -23,7 +23,7 @@ def test_menu_complete_and_callback_payload_small():
     s={'nonce':'1234567890'}
     buttons=[(v,'section',k) for k,v in ui.SECTIONS.items()]
     keyboard=ui.keyboard(s,buttons)
-    assert len(ui.SECTIONS)==10 and 'campaign' in ui.SECTIONS
+    assert len(ui.SECTIONS)==9
     assert all(len(b.callback_data.encode())<=64 for row in keyboard.inline_keyboard for b in row)
 
 

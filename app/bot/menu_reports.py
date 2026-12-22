@@ -194,8 +194,7 @@ def memory_report(s):
         base=previous(s['start'],s['end']) if s['report'] in ('substitution','assortment_gaps','basket_change') else ('','')
         return {'kind':'advanced','arguments':dict(kind='seller_comparison' if s['report']=='sellers' else s['report'],
                 start=s['start'],end=s['end'],point_id=s.get('point',''),previous_start=base[0],previous_end=base[1])}
-    return {'kind':'unsupported','arguments':{'kind':s['report'],'point_id':s.get('point',''),
-            'start':s.get('start',''),'end':s.get('end',''),'shift':s.get('shift','')}}
+    return {'kind':'unsupported','arguments':{'kind':s['report'],'point_id':s.get('point','')}}
 
 
 def inventory_preview(data,title):

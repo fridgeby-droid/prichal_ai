@@ -18,57 +18,8 @@ def _dump(data: dict | list) -> str:
     if isinstance(data,dict) and data.get('kind') in {
         'summary','comparison','daynight','products','categories','drivers','comparable',
         'investigation','store_card','morning','attention','basket_diagnosis'}:
-        remember_report('unsupported',{'kind':data['kind'],'point_id':data.get('point_id') or '',
-            'start':str(data.get('date_from') or ''),'end':str(data.get('date_to') or '')})
+        remember_report('unsupported',{'kind':data['kind'],'point_id':data.get('point_id') or ''})
     return json.dumps(data, ensure_ascii=False, default=str)
-
-
-@tool
-async def get_sales_breakdown(group_by: str, kind: str='previous', date_from: str='', date_to: str='',
-                              point_id: str='', shift: str='', seller_id: str='', query: str='', match: str='',
-                              amount: str='', comparison: str='', loyalty: str='', operation: str='', offset: int=0) -> str:
-    """Разбить показатели, в том числе предыдущий отчёт, одновременно по датам, точкам и сменам.
-    group_by: total, day, store, shift, day_store, day_shift, store_shift, day_store_shift.
-    kind: previous наследует параметры, payments выручка/чеки/возвраты, purchases покупки по сумме,
-    quantities товары, modifiers модификаторы, loyalty карты/баллы, customers уникальные клиенты и дни визитов.
-    Даты YYYY-MM-DD от 1 до 92 бизнес-дней. Для суток обе даты одинаковые. point_id network или ID.
-    shift DAY/NIGHT/ALL. seller_id ID учётки. query товар, match exact/contains/id.
-    amount порог, comparison gt/gte/lt/lte/eq. loyalty all/with_card/without_card/unknown,
-    operation all/accrual/debit. Пустые фильтры при previous сохраняются. offset шаг 40.
-    """
-    from app.services import sales_breakdown as service
-    state=request_scope.get()
-    args=service.previous(state) if kind=='previous' else {'kind':kind}
-    if not point_id and kind=='previous':
-        if state.get('ambiguous'):
-            raise ValueError('Уточните магазин.')
-        point_id=str(args.get('point_id') or 'network')
-    point=resolve_point(point_id)
-    args.update(point_id=point,group_by=group_by)
-    for k,v in dict(start=date_from,end=date_to,shift=shift,seller_id=seller_id,query=query,match=match,
-                    amount=amount,comparison=comparison,loyalty=loyalty,operation=operation).items():
-        if v: args[k]=v
-    if args.get('shift')=='ALL': args['shift']=''
-    if not args.get('start') or not args.get('end'):
-        raise ValueError('Уточните даты отчёта.')
-    result=await service.report(**args,offset=offset)
-    remember_report('breakdown',args)
-    result['filters']=args
-    return _dump(validate_scope(result,point))
-
-
-@tool
-async def campaign_report(view: str,date_from: str='',date_to: str='',point_id: str='network',offset: int=0) -> str:
-    """Акция ПРИЧАЛ. stores, sellers — рейтинг по проданным буквам с возвратами отдельно,
-    daily — новые участники и комплекты без возвратов по дням, issues — строки для проверки,
-    impact — средняя сумма продажи и дни визитов за 28 дней до и после первой покупки буквы.
-    Даты YYYY-MM-DD включительно, пустые — вся история. point_id network или ID. Страница 10.
-    """
-    from app.services.campaign import report
-    point=resolve_point(point_id)
-    result=await report((request_scope.get() or {}).get('actor'),view,date_from,date_to,point,offset)
-    remember_report('unsupported',{'kind':'campaign','point_id':point})
-    return _dump(validate_scope(result,point))
 
 
 @tool
@@ -180,7 +131,7 @@ async def export_last_report() -> str:
 
 @tool
 async def personal_notifications(setting: str = 'status', value: str = '') -> str:
-    """Личные уведомления: status; enabled/morning/tasks_enabled/letters_enabled со значением on/off;
+    """Личные уведомления: status; enabled/morning/tasks_enabled со значением on/off;
     time со значением HH:MM. Изменять только по просьбе. Получатель задан Telegram.
     """
     from app.services.personal_followups import configure
@@ -274,8 +225,7 @@ async def count_checks_by_amount(date_from: str, date_to: str, amount: str = '50
     from app.services.check_amounts import report
     point_id = resolve_point(point_id)
     result = await report(date_from, date_to, amount, comparison, point_id)
-    remember_report('breakdown',dict(kind='purchases',point_id=point_id,start=date_from,end=date_to,
-        amount=amount,comparison=comparison,group_by='store'))
+    remember_report('unsupported', {'kind': 'check_amounts', 'point_id': point_id})
     return _dump(validate_scope(result, point_id))
 
 
@@ -296,8 +246,7 @@ async def get_purchase_loyalty(date_from: str, date_to: str, point_id: str = '',
     from app.services.purchase_loyalty import report
     point_id=resolve_point(point_id)
     result=await report(date_from,date_to,point_id,amount,comparison,loyalty,operation,seller_id,shift,offset)
-    remember_report('breakdown',dict(kind='loyalty',point_id=point_id,start=date_from,end=date_to,
-        amount=amount,comparison=comparison,loyalty=loyalty,operation=operation,seller_id=seller_id,shift=shift,group_by='total'))
+    remember_report('unsupported',{'kind':'purchase_loyalty','point_id':point_id})
     return _dump(validate_scope(result,point_id))
 
 
