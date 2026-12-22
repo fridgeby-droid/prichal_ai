@@ -23,6 +23,64 @@ def _dump(data: dict | list) -> str:
 
 
 @tool
+async def export_letter_ledger(date_from: str,date_to: str,point_id: str='network') -> str:
+    """Создать таблицу Excel по всем покупателям и буквам П Р И Ч А Л за период.
+    Итоги по клиентам и хронология движения с серийными номерами, магазинами и продавцами.
+    Обе даты YYYY-MM-DD включительно. point_id network или точный ID. Только личный чат.
+    Файл уже прикрепляется этим инструментом, второй экспорт не требуется.
+    """
+    from app.services.letter_ledger import create
+    point=resolve_point(point_id)
+    state=request_scope.get()
+    if state is None:raise ValueError('Откройте личный чат.')
+    result=await create(date_from,date_to,point,state)
+    remember_report('unsupported',{'kind':'letter_ledger','point_id':point})
+    return _dump(result)
+
+
+@tool
+async def get_buyer_report(buyer: str, date_from: str='', date_to: str='', point_id: str='',
+                           view: str='overview', product: str='', sort: str='amount', offset: int=0) -> str:
+    """Личный отчёт по покупателю. buyer — ФИО клиента или id:123 по подтверждённому Customer ID.
+    point_id точный ID магазина либо network. Даты YYYY-MM-DD включительно, пустые — вся история,
+    только date_from — с даты до сегодня. overview сводка, days дни и дни недели, checks чеки,
+    largest крупнейшие чеки, history товары по дням, products итоги товаров, stores точки и топ-5 каждой,
+    letters купленные буквы с серийными номерами, bonuses бонусы. product — название товара в именительном
+    падеже для products/history/stores. sort amount/quantity/purchases. Страница 25, offset для продолжения.
+    """
+    from app.config import get_settings
+    from app.services.buyer_report import report
+    actor=(request_scope.get() or {}).get('actor') or {}
+    if not actor.get('private') or actor.get('user_id') not in get_settings().allowed_user_ids:
+        raise ValueError('Откройте личный чат с помощником.')
+    point=resolve_point(point_id)
+    result=await report(buyer,date_from,date_to,point,view,product,sort,offset)
+    if result.get('customer_id'):
+        remember_report('buyer',dict(kind='buyer-'+view,buyer='id:'+result['customer_id'],
+            start=date_from,end=result['date_to'],point_id=point,view=view,query=product,sort=sort))
+    else:
+        remember_report('unsupported',{'kind':'buyer','point_id':point})
+    return _dump(validate_scope(result,point))
+
+
+@tool
+async def get_serial_sales(date_from: str,date_to: str,point_id: str='',name: str='',serial: str='',offset: int=0,sale_number: str='') -> str:
+    """Проданные буквы П Р И Ч А Л, количества, серийные номера, где, кто продал и купил, возвраты.
+    Даты YYYY-MM-DD до 92 дней. point_id ID магазина или network. name точное название Буква П и т.п. или пусто для всех шести.
+    serial точный серийный номер строкой, sale_number номер продажи Saby, offset продолжение по 25 строк. Только личный чат.
+    """
+    from app.config import get_settings
+    from app.services.serial_sales import report
+    actor=(request_scope.get() or {}).get('actor') or {}
+    if not actor.get('private') or actor.get('user_id') not in get_settings().allowed_user_ids:
+        raise ValueError('Откройте личный чат с помощником.')
+    point=resolve_point(point_id)
+    result=await report(date_from,date_to,point,name,serial,offset,sale_number)
+    remember_report('unsupported',{'kind':'serial_sales','point_id':point})
+    return _dump(validate_scope(result,point))
+
+
+@tool
 async def get_short_load_status() -> str:
     """Краткий статус загрузки, очереди бонусов и следующего запуска. Только локальная БД."""
     from app.services.load_status import status

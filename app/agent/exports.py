@@ -18,7 +18,19 @@ async def create():
     current=state.get('point_id')
     if current is not None and ('' if current=='network' else str(current))!=str(args.get('point_id') or ''):
         raise ValueError('Область диалога изменилась. Сначала получите нужный отчёт для новой области.')
-    if saved['kind']=='detail':
+    if saved['kind']=='buyer':
+        from app.config import get_settings
+        from app.services.buyer_report import report
+        actor=state.get('actor') or {}
+        if not actor.get('private') or actor.get('user_id') not in get_settings().allowed_user_ids:
+            raise ValueError('Отчёт покупателя доступен в личном чате.')
+        data=await report(**{k:v for k,v in args.items() if k!='kind'},export_all=True)
+        rows=data['rows']
+        if args['view']=='bonuses':rows=[data['bonuses']]
+        if args['view']=='overview':
+            rows=[dict(section='summary',**data['summary'],**data['bonuses'])]+[
+                dict(section='product',**r) for r in rows]
+    elif saved['kind']=='detail':
         from app.services.detail_reports import report
         data=await report(**args,export_all=True)
         rows=export_rows(data,args)
