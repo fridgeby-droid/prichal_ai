@@ -32,15 +32,30 @@ def period(kind,local):
 def due(state,local):
     if not state['enabled']:return None
     cfg=state.get('routines') or defaults()
-    for kind,time in cfg['times'].items():
+    times=dict(cfg['times'])
+    for key,item in state.get('control',{}).items():
+        if item['kind']!='memory' and item['enabled']:times['custom:'+key]=item['time']
+    for kind,time in times.items():
         if not time or local.strftime('%H:%M')<time:continue
-        a,b=period(kind,local)
+        custom=state.get('control',{}).get(kind.removeprefix('custom:')) if kind.startswith('custom:') else None
+        if custom:
+            mode=custom['cadence']
+            if mode=='month':a,b=period('month',local)
+            else:
+                b=local.date()-desk.DAY
+                if mode=='week':b-=timedelta(days=(local.weekday()-custom['weekday'])%7)
+                a=b-timedelta(days=6 if mode=='week' else 0)
+        else:a,b=period(kind,local)
         item=state.get('deliveries',{}).get(kind,{})
         if item.get('day')==str(b):
             if item.get('status')!='retry' or item['at']>local.isoformat():continue
+        elif custom:
+            if mode=='month' and local.day!=1:continue
+            if mode=='week' and local.weekday()!=custom['weekday']:continue
         elif kind=='month' and local.day!=1:continue
         elif kind in ('week','team','buyers') and local.weekday()!=0:continue
         if kind=='watch' and not any(cfg['limits'].values()):continue
+        if custom:return kind,a,b,custom['point'],custom
         return kind,a,b,state.get('digest',{}).get('point',''),cfg
 
 
@@ -111,6 +126,9 @@ async def compose(job):
         info=await p.coverage()
         if str(b)>info['closed_through'] or not p.ready(info,a,b):return None
         if kind=='watch':return await watch(b,point,cfg['limits'],info)
+        if kind.startswith('custom:'):
+            from app.services.control import custom
+            return await custom(cfg,a,b)
     view={'team':'sellers','buyers':'clients','evening':'home'}.get(kind,'stores')
     data=await desk.report(view,str(a),str(b),point)
     parts=data['sections']
@@ -140,6 +158,11 @@ async def deliver(bot,uid,job):
         row=state.get('deliveries',{}).get(kind)
         if row and row['day']==str(b):row['status']='sent'
     try:
+        if kind.startswith('custom:') and len(text.encode('utf-16-le'))>8000:
+            from aiogram.types import BufferedInputFile
+            await bot.send_document(uid,BufferedInputFile(text.encode('utf-8-sig'),filename=f'report-{b}.txt'))
+            await p.edit(uid,finish)
+            return
         if len(text.encode('utf-16-le'))>8000:
             text=text[:1900].rsplit('\n',1)[0]+'\n… Полный отчёт в Mini App'
         await bot.send_message(uid,text,parse_mode=None)

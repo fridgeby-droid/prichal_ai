@@ -40,7 +40,7 @@ dp.include_router(router)
 
 
 async def auto_sync_loop() -> None:
-    await run_loop()
+    await run_loop(bot)
 
 
 @asynccontextmanager

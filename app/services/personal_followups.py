@@ -325,7 +325,7 @@ async def tick(bot):
                         from app.services import routines
                         pending=[]
                         def pick(s):
-                            if full and s.get('routines'):
+                            if full and (s.get('routines') or s.get('control')):
                                 pending.append(routines.due(s,local(now())))
                             job=claim(s,now(),full)
                             if job and job['id'].startswith('morning:'):

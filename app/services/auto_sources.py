@@ -13,7 +13,7 @@ from app.services import daily_reconcile
 
 KEY='maintenance:saby:scheduler:v1'
 LOCK=731034
-JOBS=('sales','reconcile','bonuses_new','stores','catalog','prices','bonuses_errors')
+JOBS=('sales','reconcile','bonuses_new','stores','catalog','prices','bonuses_errors','bonus_history')
 logger=logging.getLogger(__name__)
 
 
@@ -27,7 +27,7 @@ def timestamp(value):
 
 def interval(job, settings):
     if job in ('sales','reconcile'): return max(5,settings.sync_interval_minutes)*60
-    if job=='bonuses_new': return max(5,settings.auto_bonus_interval_minutes)*60
+    if job in ('bonuses_new','bonus_history'): return max(5,settings.auto_bonus_interval_minutes)*60
     if job=='bonuses_errors': return 86400
     return max(1,settings.auto_source_interval_hours)*3600
 
@@ -40,6 +40,7 @@ def select_job(state,settings,at):
             if not settings.auto_sources_enabled: continue
             # Background reads start only after a successful sales cycle.
             if sales.get('status')!='OK': continue
+            if job=='bonus_history' and not getattr(settings,'auto_bonus_repair_enabled',False):continue
             if job=='prices' and not settings.saby_price_list_point_ids.strip(): continue
         due=timestamp(state.get(job,{}).get('next_run_at'))
         if due is None or due<=at:
@@ -47,7 +48,7 @@ def select_job(state,settings,at):
             ready.append((due or datetime.min.replace(tzinfo=timezone.utc),JOBS.index(job),job))
     # Old errors cannot jump ahead of any ready normal job. Oldest due time
     # prevents a large bonus backlog or many price lists starving other sources.
-    normal=[item for item in ready if item[2]!='bonuses_errors']
+    normal=[item for item in ready if item[2] not in ('bonuses_errors','bonus_history')]
     return min(normal or ready)[2] if ready else None
 
 
@@ -80,6 +81,9 @@ async def execute_job(job,settings):
                     return {'status':'COMPLETED','result':result}
                 if job=='reconcile':
                     return await daily_reconcile.run_next()
+                if job=='bonus_history':
+                    from app.services.bonus_history import cycle
+                    return await cycle(settings)
                 return await bonus_load.load(
                     limit=min(200,max(1,settings.auto_bonus_batch_size)) if job=='bonuses_new' else 10,
                     queue_mode='new' if job=='bonuses_new' else 'errors',max_seconds=120,coordinated=True)
@@ -136,6 +140,14 @@ async def tick():
                     delay=60 if job=='bonuses_new' and status=='BATCH_FINISHED' else interval(job,settings)
                     if job=='sales':
                         state.setdefault('reconcile',{})['next_run_at']=now().isoformat()
+                        if getattr(settings,'auto_bonus_repair_enabled',False):
+                            for name in ('bonuses_new','bonus_history'):
+                                entry=state.setdefault(name,{})
+                                if entry.get('status')!='ERROR':
+                                    entry['next_run_at']=now().isoformat()
+                    if job=='bonus_history' and result.get('phase')=='WAITING_NEW':
+                        entry=state.setdefault('bonuses_new',{})
+                        if entry.get('status')!='ERROR':entry['next_run_at']=now().isoformat()
                 else:
                     state[job].update(status='ERROR',result=result,error_code=result.get('error',result.get('error_code','SOURCE_UPDATE_INCOMPLETE')))
                     delay=300 if job=='sales' else 86400 if job=='bonuses_errors' else 3600
@@ -157,10 +169,14 @@ async def tick():
             await release_lock(conn,'SELECT pg_advisory_unlock($1)',LOCK)
 
 
-async def run_loop():
+async def run_loop(bot=None):
     while True:
         try:
             await tick()
+            cfg=get_settings()
+            if bot and cfg.auto_sync_enabled and cfg.auto_sources_enabled and cfg.auto_bonus_repair_enabled:
+                from app.services.bonus_history import notify
+                await notify(bot)
         except asyncio.CancelledError:
             raise
         except Exception:

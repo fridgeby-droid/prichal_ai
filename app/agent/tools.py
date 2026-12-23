@@ -781,3 +781,49 @@ async def get_advanced_report(kind: str, start: str, end: str, point_id: str = '
         previous_start=previous_start,previous_end=previous_end,min_pairs=min_pairs))
     return _dump(result)
 
+
+async def _control_uid():
+    from app.services.personal_followups import require_actor
+    from app.services.telegram_access import access
+    uid=require_actor((request_scope.get() or {}).get('actor'))
+    if (await access(uid))['role'] not in ('owner','full'):raise PermissionError
+    return uid
+
+
+@tool
+async def management_workspace(action:str,kind:str='',name:str='',entry_id:str='',point_id:str='network',
+                               seller_id:str='',metrics:str='',target:float=0,cadence:str='week',
+                               weekday:int=0,time:str='11:00',enabled:bool=True)->str:
+    """Личные записи. list, save (новая без entry_id, изменение по ID), delete по ID, run по ID.
+    kind memory (текст в name), goal (одна метрика и дневная цель), report (название в name).
+    metrics через запятую: revenue,checks,average,basket,cards,bags,returns,new,day,night,plan.
+    cadence day/week/month, weekday 0 Пн..6 Вс, время Екатеринбурга HH:MM. Для сети network.
+    Изменения только по прямому запросу пользователя. Для редактирования сначала list."""
+    from app.services import control, personal_followups as p
+    uid=await _control_uid()
+    data=None
+    if action=='save':
+        data=dict(kind=kind,name=name,id=entry_id,point=resolve_point(point_id) if kind!='memory' else '',
+                  seller=seller_id,metrics=[x.strip() for x in metrics.split(',') if x.strip()],
+                  target=target,cadence=cadence,weekday=weekday,time=time,enabled=enabled)
+    if action=='run':
+        record=next((x for x in await control.manage(uid) if x['id']==entry_id and x['kind']!='memory'),None)
+        if not record:raise ValueError('Уточните ID')
+        b=p.closed(p.now())
+        a=b-control.DAY*6 if record['cadence']=='week' else b.replace(day=1) if record['cadence']=='month' else b
+        return _dump(dict(text=await control.custom(record,a,b)))
+    records=await control.manage(uid,action,data,entry_id)
+    return _dump(dict(items=records,notifications_enabled=await p.edit(uid,lambda s:s['enabled'])))
+
+
+@tool
+async def growth_analysis(view:str,date_from:str='',date_to:str='',point_id:str='network',
+                          buyer:str='',source:str='',extra:str='',conversion:float=10)->str:
+    """Личный чат. diagnostics — версия, синхронизация, бонусы, список функций, даты необязательны.
+    joint — пары и допродажи; losses — сценарии потерь; customer — активность или профиль по ФИО/id:число.
+    Даты YYYY-MM-DD. source и extra — фрагменты названий или категорий через |, по умолчанию розлив и снеки|рыба.
+    conversion — гипотеза процента допродажи. Сценарии не складывать."""
+    from app.services.control_insights import analyze
+    await _control_uid()
+    return _dump(await analyze(view,date_from,date_to,resolve_point(point_id),buyer,source,extra,conversion))
+

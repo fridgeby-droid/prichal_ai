@@ -60,8 +60,8 @@ async def read_bonus(key):
 
 
 async def load(start=None, end=None, point=None, limit=100, refresh=False,
-               queue_mode='all', max_seconds=None, coordinated=False):
-    args=(start,end,point,limit,refresh,queue_mode,max_seconds)
+               queue_mode='all', max_seconds=None, coordinated=False,rotation=None):
+    args=(start,end,point,limit,refresh,queue_mode,max_seconds,rotation)
     if coordinated:
         return await _load(*args)
     # Same gate as automatic/manual maintenance. The caller already holding it
@@ -77,7 +77,7 @@ async def load(start=None, end=None, point=None, limit=100, refresh=False,
 
 
 async def _load(start=None,end=None,point=None,limit=100,refresh=False,
-                queue_mode='all',max_seconds=None):
+                queue_mode='all',max_seconds=None,rotation=None):
     """Each sale commits separately. Global DB lock prevents competing loaders."""
     repair = queue_mode == 'changed'
     if repair:
@@ -89,6 +89,9 @@ async def _load(start=None,end=None,point=None,limit=100,refresh=False,
              'errors':" AND b.status='ERROR' AND b.attempted_at < now() - INTERVAL '24 hours' "}
     if queue_mode not in filters: raise ValueError('INVALID_BONUS_QUEUE')
     queue_filter=filters[queue_mode]
+    # Rotate after the last attempted sale, wrapping to earlier failures at the end.
+    cursor=tuple(rotation) if repair and rotation else ()
+    order=('(s.point_id,s.sale_id)<=($7::bigint,$8::bigint), ' if cursor else '')+QUEUE_ORDER
     deadline=time.monotonic()+max_seconds if max_seconds is not None else None
     async with pool().acquire() as conn:
         if not await conn.fetchval('SELECT pg_try_advisory_lock($1)', LOCK):
@@ -122,10 +125,12 @@ async def _load(start=None,end=None,point=None,limit=100,refresh=False,
                     AND NOT ((s.point_id::text || ':' || s.sale_id::text)=ANY($6::text[]))
                     AND (b.point_id IS NULL
                       OR b.status='ERROR' OR ($4 AND b.attempted_at<$5))
-                    ''' + queue_filter + ' ORDER BY ' + QUEUE_ORDER + ''' LIMIT 1''',
-                    start,end,point,refresh,started,failed_keys)
+                    ''' + queue_filter + ' ORDER BY ' + order + ''' LIMIT 1''',
+                    start,end,point,refresh,started,failed_keys,*cursor)
                 if not rows: break
                 row = rows[0]
+                if repair and rotation is not None:
+                    rotation[:]=[row['point_id'],row['sale_id']]
                 raw = row['raw_json']
                 if isinstance(raw,str): raw=json.loads(raw)
                 key = candidate_key(raw)

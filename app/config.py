@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     sync_recent_days: int = 3
     auto_sources_enabled: bool = False
     auto_bonus_batch_size: int = 50
+    auto_bonus_repair_enabled: bool = True
     auto_bonus_interval_minutes: int = 10
     auto_source_interval_hours: int = 24
     max_manual_sync_days: int = 60

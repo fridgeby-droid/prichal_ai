@@ -26,11 +26,54 @@ input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{w
 .setting{display:grid;grid-template-columns:1fr 105px;align-items:center;gap:12px;border-bottom:1px solid #edf2ef;padding:6px 0}
 .setting input:not([type=checkbox]){margin:0;padding:6px}
 .setting label{display:flex;align-items:center;gap:7px}
+#chartCanvas{width:100%;height:220px;touch-action:pan-y}#cursor{width:100%;accent-color:#147d69}
+#chartValue{font-weight:650;white-space:pre-line}#chartRank div{margin:12px 0}
+#chartRank i{display:block;height:6px;border-radius:4px;background:#1a8375;margin-top:5px}
+#records button{text-align:left;overflow-wrap:anywhere}textarea{width:100%;border:1px solid #d5e0dc;border-radius:10px;padding:10px;font:inherit}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js"></script><script defer src="/miniapp/ui.js"></script></head>
 <body><main><header><small>ПРИЧАЛ AI</small><h1 id="heading">Личные настройки</h1><p id="role">Проверяем доступ…</p></header>
 <div id="status" role="status">Загрузка…</div>
-<nav id="tabs" hidden><button id="overview">Аналитика</button><button id="jobs">Поручения</button><button id="routine">Рассылки</button><button class="active" id="daily">Утренний отчёт</button><button id="people">Доступ</button></nav>
+<nav id="tabs" hidden><button id="overview">Аналитика</button><button id="jobs">Поручения</button><button id="routine">Рассылки</button><button class="active" id="daily">Утренний отчёт</button><button id="bonusTab">Бонусы</button><button id="people">Доступ</button></nav>
+<div id="visual" hidden>
+<section><h2>Показатели по дням</h2>
+<form id="graphForm">
+<div class="dates"><label>Начало<input required type="date" id="gStart"></label><label>Конец<input required type="date" id="gEnd"></label></div>
+<label>Магазин<select id="gPoint"></select></label><label>Сравнить с<select id="gOther"></select></label>
+<button>Построить график</button></form></section>
+<section id="chartPanel" hidden><label>Показатель<select id="gMetric"></select></label>
+<div id="chartValue"></div><canvas id="chartCanvas" aria-label="Динамика по дням"></canvas>
+<input type="range" id="cursor" min="0" aria-label="Выбрать день"><p>Перемещайте ползунок для просмотра дня. Пропуски означают отсутствие данных.</p></section>
+<section id="chartRank" hidden></section></div>
+<div id="workspace" hidden>
+<section><h2 id="recordTitle"></h2><div id="records"></div><button id="createRecord" class="alt">＋ Добавить</button></section>
+<section><form id="recordForm">
+<label id="nameLabel" for="recordName">Название</label><textarea id="recordName" required rows="2"></textarea>
+<div id="params">
+<label>Магазин<select id="recordPoint"></select></label><label>ID продавца, если нужен<input id="recordSeller" inputmode="numeric" pattern="[0-9]{0,18}"></label>
+<div id="goalFields"><label>Показатель<select id="goalMetric"></select></label>
+<label>Цель на день<input type="number" step="any" min="0" id="goalValue"></label><p>Для возвратов цель задаёт верхнюю границу. Остальные цели задают минимум.</p></div>
+<div id="customFields"><h2>Показатели</h2><div id="customMetrics"></div>
+<label>Частота<select id="frequency"><option value="day">За вчера</option><option value="week">За 7 дней</option><option value="month">За прошлый месяц, 1-го числа</option></select></label>
+<label id="weekRow">День отправки<select id="weekDay"></select></label></div>
+<label>Время по Екатеринбургу<input type="time" id="recordTime"></label>
+<p id="master"></p></div>
+<label class="row">Включено<input type="checkbox" id="recordEnabled"></label>
+<button>Сохранить</button><button type="button" class="alt" id="tryReport">Посмотреть по последним данным</button>
+<button type="button" class="danger" id="dropRecord">Удалить</button></form>
+<pre id="recordText"></pre></section></div>
+<div id="bonusPanel" hidden>
+<section><h2 id="bonusStatus">Загрузка…</h2>
+<progress id="bonusBar" max="100" style="width:100%;accent-color:#147d69" aria-label="Доля актуальных ответов"></progress>
+<pre id="bonusStats"></pre><p id="bonusTime"></p>
+<button id="bonusRefresh" class="alt">Обновить</button>
+<button id="bonusPause" hidden></button></section>
+<section><h2>История по месяцам</h2>
+<label>Месяц<select id="bonusMonth"></select></label>
+<label>Магазин<select id="bonusStore"></select></label>
+<pre id="bonusDetails"></pre>
+<p>Доля актуальных ответов среди покупок с клиентом. Возвраты исключены. Пока идёт проверка, показаны только проверенные дни.</p></section>
+</div>
 <div id="dashboard" hidden><form id="filters"><section>
 <label>Раздел<select id="view"></select></label>
 <label>Магазин<select id="location"></select></label>

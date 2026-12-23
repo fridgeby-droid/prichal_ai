@@ -9,10 +9,14 @@ from app.services.safe_errors import error_details
 
 
 async def run(args):
-    stage='database_connect' if args.action in ('plan','report') else 'database_prepare'
+    stage='database_prepare' if args.action=='load' else 'database_connect'
     try:
         await init_db(prepare_schema=args.action=='load')
         stage='bonus_'+args.action
+        if args.action in ('history','progress'):
+            from app.services import bonus_history
+            if args.action=='history':return await bonus_history.history(args.start,args.end,args.point_id)
+            return await bonus_history.dashboard()
         if args.action=='plan': return await plan(args.start,args.end,args.point_id)
         if args.action=='report': return await report(args.start,args.end,args.point_id)
         if getattr(args,'changed_only',False):
@@ -25,7 +29,7 @@ async def run(args):
 
 def main():
     parser=argparse.ArgumentParser(description='Бонусы сохранённых продаж, без изменения Saby')
-    parser.add_argument('action',choices=('load','report','plan'))
+    parser.add_argument('action',choices=('load','report','plan','history','progress'))
     parser.add_argument('--start',type=date.fromisoformat)
     parser.add_argument('--end',type=date.fromisoformat)
     parser.add_argument('--point-id',type=int)
@@ -34,6 +38,8 @@ def main():
     parser.add_argument('--refresh',action='store_true',help='Повторно прочитать уже сохранённые наблюдения')
     parser.add_argument('--changed-only',action='store_true',help='Перепроверить только устаревшие успешные ответы за один день')
     args=parser.parse_args()
+    if args.action=='progress' and any((args.start,args.end,args.point_id)):
+        parser.error('progress показывает всю очередь. Для отдельных дат используйте history.')
     if args.changed_only and (args.action!='load' or args.refresh or not args.start or args.start!=args.end):
         parser.error('--changed-only требует load с одинаковыми --start и --end без --refresh')
     if args.limit<1: parser.error('limit должен быть положительным')

@@ -61,8 +61,10 @@ function render(s){
   edit();
 }
 let currentTab,offset=0;
-const pages={daily:'settings',people:'admin',jobs:'tasks',overview:'dashboard',routine:'schedule'};
+const pages={daily:'settings',people:'admin',jobs:'tasks',overview:'dashboard',routine:'schedule',bonusTab:'bonusPanel'};
 function show(key){
+  el('visual').hidden=el('workspace').hidden=true;
+  for(const t of el('tabs').children)t.classList.remove('active');
   currentTab=key;
   for(const [button,panel] of Object.entries(pages)){
     el(panel).hidden=button!==key;el(button).classList.toggle('active',button===key);
@@ -73,6 +75,7 @@ for(const key of Object.keys(pages))el(key).onclick=()=>{
   if(busy)return;
   show(key);
   if(key==='jobs')tasks();
+  if(key==='bonusTab')bonusHistory();
   if(key==='overview'&&!el('sections').childElementCount)query(0);
 };
 el('new').onclick=()=>{edit();el('uid').focus();};
@@ -172,4 +175,169 @@ function tasks(op='list',id=''){
     }
   });
 }
+
+
+const bonusLabels={NOT_STARTED:'Ожидает запуска',SCANNING:'Проверка истории',WAITING_NEW:'Сначала новые покупки',
+  COMPLETE:'Проверка завершена',REPAIRING:'Перепроверка ответов',DEFERRED:'Повтор отложен'};
+function coverageText(c){
+  if(!c||!c.eligible)return 'Нет проверенных покупок';
+  return ['Актуально · '+c.current+' из '+c.eligible+' ('+c.coverage_pct.toLocaleString('ru-RU')+'%)',
+    'Устаревшие ответы · '+c.changed,'Ожидают загрузки · '+c.missing,
+    'Ошибки · '+c.errors,'Не поддерживаются · '+c.unsupported].join('\n');
+}
+function bonusHistory(payload={}){
+  run(async()=>{
+    const s=await api('bonus_history',payload);
+    el('bonusStatus').textContent=!s.enabled?'Автопроверка отключена':s.paused?'На паузе':bonusLabels[s.status]||s.status;
+    el('bonusBar').value=s.total.coverage_pct||0;
+    el('bonusStats').textContent=[coverageText(s.total),'Проверено дней · '+s.checked_days+' из '+(s.checked_days+s.pending_days),
+      'Восстановлено за всё время · '+s.saved,
+      s.current_day?'Дата пакета · '+s.current_day:'',
+      s.rate?'Скорость · '+s.rate.toLocaleString('ru-RU')+' в час':'',
+      s.enabled&&!s.paused&&s.eta_hours!=null?'Осталось примерно '+Math.max(1,Math.round(s.eta_hours*60))+' мин':'',
+      s.last_error?'Последняя ошибка · '+s.last_error:''].filter(Boolean).join('\n');
+    el('bonusTime').textContent=s.updated?'По состоянию на '+new Date(s.updated).toLocaleString('ru-RU',{timeZone:'Asia/Yekaterinburg'})+' · Екатеринбург':'';
+    const pause=el('bonusPause');pause.hidden=!s.enabled||state.policy.role!=='owner';
+    pause.textContent=s.paused?'Продолжить восстановление':'Пауза после текущего пакета';
+    pause.onclick=()=>{if(confirm(pause.textContent+' для всей сети?'))bonusHistory({paused:!s.paused});};
+    const m=el('bonusMonth'),p=el('bonusStore'),old=m.value;
+    m.replaceChildren(...Object.keys(s.months).sort().reverse().map(k=>new Option(k,k)));
+    if(s.months[old])m.value=old;
+    function details(){
+      const month=s.months[m.value];
+      el('bonusDetails').textContent=coverageText(p.value?month?.points[p.value]:month);
+    }
+    function shops(){
+      const oldStore=p.value,ids=Object.keys(s.months[m.value]?.points||{});
+      p.replaceChildren(new Option('Сеть без РЦ',''),...ids.map(id=>new Option(state.stores.find(t=>t.id===id)?.name||id,id)));
+      if(ids.includes(oldStore))p.value=oldStore;
+      details();
+    }
+    m.onchange=shops;p.onchange=details;shops();
+  });
+}
+el('bonusRefresh').onclick=()=>bonusHistory();
+setInterval(()=>{if(!document.hidden&&currentTab==='bonusTab'&&!busy)bonusHistory();},60000);
+
+
+let entries,recordId='',chart;
+const kinds={memory:'Память',goal:'Цели',report:'Мои отчёты'};
+for(const [key,label] of Object.entries({visual:'Графики',...kinds})){
+  const b=node('button',label);b.id=key==='visual'?'graphTab':key+'Tab';
+  el('tabs').append(b);
+  b.onclick=()=>{
+    if(busy)return;
+    for(const id of Object.values(pages))el(id).hidden=true;
+    for(const t of el('tabs').children)t.classList.toggle('active',t===b);
+    currentTab=key;el('heading').textContent=label;
+    el('visual').hidden=el('workspace').hidden=true;
+    run(async()=>{
+      entries=await api('control');
+      if(key==='visual'){el('visual').hidden=false;setupGraph();}
+      else{el('workspace').hidden=false;listRecords();}
+    });
+  };
+}
+function choices(id,first){
+  el(id).replaceChildren(new Option(first,''),...state.stores.map(s=>new Option(s.name,s.id)));
+}
+function metrics(id){
+  el(id).replaceChildren(...Object.entries(entries.metrics).map(([k,v])=>new Option(v,k)));
+}
+function listRecords(){
+  el('recordTitle').textContent=kinds[currentTab];el('records').replaceChildren();
+  for(const entry of entries.items.filter(r=>r.kind===currentTab)){
+    const b=node('button',(entry.enabled?'● ':'○ ')+entry.name);
+    b.className='alt';b.onclick=()=>fillRecord(entry);el('records').append(b);
+  }
+  fillRecord({});
+}
+function fillRecord(r){
+  recordId=r.id||'';el('recordText').textContent='';
+  const memory=currentTab==='memory',goal=currentTab==='goal';
+  el('nameLabel').textContent=memory?'Что запомнить':'Название';el('recordName').maxLength=memory?350:70;
+  el('recordName').value=r.name||'';el('params').hidden=el('tryReport').hidden=memory;
+  el('goalFields').hidden=!goal;el('customFields').hidden=goal;
+  choices('recordPoint','Сеть без РЦ');el('recordPoint').value=r.point||'';
+  el('recordSeller').value=r.seller||'';el('recordTime').value=r.time||'11:00';
+  el('recordEnabled').checked=r.enabled??true;
+  el('goalValue').required=goal;el('goalValue').value=r.target??'';
+  metrics('goalMetric');el('goalMetric').value=r.metrics?.[0]||'average';
+  checks('customMetrics',entries.metrics,r.metrics||['revenue','checks','average']);
+  el('frequency').value=r.cadence||'week';
+  el('weekDay').replaceChildren(...['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((x,i)=>new Option(x,i)));
+  el('weekDay').value=r.weekday||0;el('frequency').onchange();
+  el('master').textContent=state.prefs.enabled?'Личная доставка включена':'Для доставки включите все уведомления в утреннем отчёте.';
+  el('dropRecord').hidden=!recordId;
+}
+el('frequency').onchange=()=>el('weekRow').hidden=el('frequency').value!=='week';
+el('createRecord').onclick=()=>{fillRecord({});el('recordName').focus();};
+function recordData(){
+  const data={id:recordId,kind:currentTab,name:el('recordName').value.trim(),enabled:el('recordEnabled').checked};
+  if(currentTab==='memory')return data;
+  return {...data,point:el('recordPoint').value,seller:el('recordSeller').value,time:el('recordTime').value,
+    weekday:Number(el('weekDay').value),cadence:el('frequency').value,target:Number(el('goalValue').value),
+    metrics:currentTab==='goal'?[el('goalMetric').value]:selected('customMetrics')};
+}
+el('recordForm').onsubmit=e=>{e.preventDefault();run(async()=>{
+  entries=await api('control',{op:'save',data:recordData()});listRecords();return 'Сохранено';
+});};
+el('dropRecord').onclick=()=>{if(confirm('Удалить запись?'))run(async()=>{
+  entries=await api('control',{op:'delete',id:recordId});listRecords();return 'Удалено';
+});};
+el('tryReport').onclick=()=>run(async()=>{
+  el('recordText').textContent=(await api('sample',recordData())).text;el('recordText').scrollIntoView();
+});
+function setupGraph(){
+  choices('gPoint','Сеть без РЦ');choices('gOther','Без сравнения');metrics('gMetric');
+  el('gStart').max=el('gEnd').max=state.today;el('gEnd').value=state.day;
+  el('gStart').value=new Date(Date.parse(state.day)-6*86400000).toISOString().slice(0,10);
+  el('chartRank').hidden=el('chartPanel').hidden=true;
+}
+el('graphForm').oninput=()=>el('chartRank').hidden=el('chartPanel').hidden=true;
+el('graphForm').onsubmit=e=>{e.preventDefault();run(async()=>{
+  chart=await api('charts',{start:el('gStart').value,end:el('gEnd').value,point:el('gPoint').value,other:el('gOther').value});
+  el('chartRank').hidden=el('chartPanel').hidden=false;
+  el('cursor').max=el('cursor').value=chart.dates.length-1;drawGraph();el('chartPanel').scrollIntoView();
+});};
+const fmt=v=>v==null?'—':v.toLocaleString('ru-RU',{maximumFractionDigits:2});
+function drawGraph(){
+  if(!chart||el('visual').hidden)return;
+  const canvas=el('chartCanvas'),w=canvas.clientWidth,h=220,scale=window.devicePixelRatio||1;
+  canvas.width=w*scale;canvas.height=h*scale;
+  const ctx=canvas.getContext('2d');ctx.scale(scale,scale);
+  const k=el('gMetric').value,i=+el('cursor').value,n=chart.dates.length;
+  const max=Math.max(1,...chart.curves.flatMap(c=>c.values.map(r=>r[k]??0)));
+  const x=j=>n===1?w/2:10+(w-20)*j/(n-1),y=v=>188-158*v/max;
+  const label=j=>chart.dates[j].slice(5).split('-').reverse().join('.');
+  ctx.font='12px system-ui';ctx.fillStyle='#54736f';ctx.strokeStyle='#e2eeea';
+  for(const tick of [0,max/2,max]){
+    ctx.beginPath();ctx.moveTo(0,y(tick));ctx.lineTo(w,y(tick));ctx.stroke();ctx.fillText(fmt(tick),1,y(tick)-5);
+  }
+  ctx.fillText(label(0),0,212);ctx.fillText(label(n-1),w-36,212);
+  ctx.strokeStyle='#819994';ctx.beginPath();ctx.moveTo(x(i),20);ctx.lineTo(x(i),188);ctx.stroke();
+  el('chartValue').replaceChildren(node('p',label(i)));
+  chart.curves.forEach((curve,index)=>{
+    const row=node('div',curve.name+' · '+fmt(curve.values[i][k]));
+    row.style.color=ctx.strokeStyle=ctx.fillStyle=index?'#bf552c':'#107567';
+    el('chartValue').append(row);ctx.lineWidth=2.5;
+    curve.values.forEach((r,j)=>{
+      if(r[k]==null)return;
+      if(j&&curve.values[j-1][k]!=null){
+        ctx.beginPath();ctx.moveTo(x(j-1),y(curve.values[j-1][k]));ctx.lineTo(x(j),y(r[k]));ctx.stroke();
+      }
+      ctx.beginPath();ctx.arc(x(j),y(r[k]),i===j?5:2,0,Math.PI*2);ctx.fill();
+    });
+  });
+  const rank=el('chartRank');rank.replaceChildren(node('h2','Рейтинг сети за период'),node('p',entries.metrics[k]));
+  const rows=chart.ranking.filter(r=>r.values[k]!=null).sort((a,b)=>(k==='returns'?1:-1)*(a.values[k]-b.values[k]));
+  const top=Math.max(1,...rows.map(r=>r.values[k]));
+  for(const r of rows){
+    const row=node('div',r.name+' · '+fmt(r.values[k])),bar=node('i','');
+    bar.style.width=(100*r.values[k]/top)+'%';row.append(bar);rank.append(row);
+  }
+  if(!rows.length)rank.append(node('p','Нет данных'));
+}
+el('cursor').oninput=el('gMetric').onchange=drawGraph;
+window.addEventListener('resize',drawGraph);
 

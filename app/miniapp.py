@@ -95,6 +95,30 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
     try:
         with acl.member(uid):
             full=policy['role'] in ('owner','full')
+            if action in ('control','charts','sample'):
+                if not full:raise PermissionError
+                from app.services import control
+                if action=='charts':
+                    result=await control.charts(*(str(payload.get(k,'')) for k in ('start','end','point','other')))
+                elif action=='sample':
+                    entry=control.Entry.model_validate(payload)
+                    if entry.kind=='memory':raise ValueError
+                    end=p.closed(p.now())
+                    begin=end
+                    if entry.cadence=='week':begin=end-control.DAY*6
+                    if entry.cadence=='month':begin=end.replace(day=1)
+                    result={'text':await control.custom(entry.model_dump(),begin,end)}
+                else:
+                    result=dict(metrics=control.METRICS,items=await control.manage(uid,str(payload.get('op','list')),payload.get('data'),str(payload.get('id',''))))
+                return JSONResponse(result,headers={'Cache-Control':'no-store'})
+            if action=='bonus_history':
+                if not full:raise PermissionError
+                from app.services import bonus_history as history
+                if 'paused' in payload:
+                    if policy['role']!='owner':raise PermissionError
+                    if type(payload['paused']) is not bool:raise ValueError
+                    await history.maintenance.save(history.PAUSE,payload['paused'])
+                return JSONResponse(await history.dashboard(),headers={'Cache-Control':'no-store'})
             if action in ('desk','task','schedule') and not full:raise PermissionError
             if action=='desk':
                 report=await desk.report(**{k:str(payload.get(k,'')) for k in ('view','start','end','point_id','seller_id')},
