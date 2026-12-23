@@ -62,7 +62,11 @@ async def show(message,key,state,text,buttons,nav=True):
     state['nonce']=uuid4().hex[:10]
     state['actions']=[[a,v] for _,a,v in buttons]+([['back',''],['home','']] if nav else [])
     await save(key,state)
-    await message.answer(text,reply_markup=keyboard(state,buttons,nav))
+    markup=keyboard(state,buttons,nav)
+    if state.get('page') in ('home','settings') and message.chat.type=='private':
+        from app.services.telegram_access import button
+        markup.inline_keyboard.insert(0,[button()])
+    await message.answer(text,reply_markup=markup)
 
 
 async def home(message,key,state):
@@ -86,7 +90,11 @@ async def section(message,key,s,user):
         return await show(message,key,s,SECTIONS[name]+' · сеть без РЦ',buttons)
     if name=='notifications': return await settings(message,key,s,user)
     if name=='tasks': return await task_list(message,key,s,user)
-    await show(message,key,s,SECTIONS[name],[(reports.TITLES.get(r,{'morning':'🌅 Утренний обзор','status':'Статус загрузки'}.get(r,r)),'report',r) for r in ITEMS[name]])
+    buttons=[(reports.TITLES.get(r,{'morning':'🌅 Утренний обзор','status':'Статус загрузки'}.get(r,r)),'report',r) for r in ITEMS[name]]
+    if name=='clients' and message.chat.type=='private':
+        from app.bot.loyalty_menu import LABELS
+        buttons=[(label,'insight',view) for view,label in LABELS.items()]+buttons
+    await show(message,key,s,SECTIONS[name],buttons)
 
 
 async def settings(message,key,s,user):
@@ -213,6 +221,27 @@ async def action(message,key,s,user,op,value):
     if op=='section':
         s.clear();s['section']=value
         return await section(message,key,s,user)
+    if op in ('insight','insightdays','insightmore'):
+        from app.bot.loyalty_menu import LABELS,render
+        from app.services.loyalty_insights import report as insights
+        followups.require_actor(actor(user,message))
+        if op=='insight':
+            s.update(page='insight',insight=value,asof=str(followups.closed(followups.now())))
+            if value=='profile':
+                s['input']='buyer_profile'
+                return await show(message,key,s,'Напишите фамилию и имя или id:123.',[])
+            if value not in ('rfm','churn'):
+                return await show(message,key,s,LABELS[value]+' · по последний завершённый бизнес-день',
+                                  [('Вчера','insightdays','1'),('7 дней','insightdays','7'),('30 дней','insightdays','30'),('90 дней','insightdays','90')])
+            s['insight_start']=''
+        if op=='insightdays':
+            s['insight_start']=str(date.fromisoformat(s['asof'])-timedelta(days=int(value)-1))
+        offset=int(value) if op=='insightmore' else 0
+        data=await insights(s['insight'],s['insight_start'],s['asof'],offset=offset)
+        buttons=[]
+        if data['view']=='signals' and data.get('next_offset'):
+            buttons.append(('Ещё','insightmore',str(data['next_offset'])))
+        return await show(message,key,s,render(data),buttons)
     if op=='winners':
         from app.services.letter_ledger import collection_report
         selection,page=value.split(',')
@@ -283,9 +312,9 @@ async def action(message,key,s,user,op,value):
             from app.services.load_status import status,render
             return await show(message,key,s,render(await status()),[('🔄 Обновить','report','status')])
         if value=='morning':
-            from app.services.assistant_briefs import build
-            data=await build('morning');s['page']='result'
-            return await show(message,key,s,reports.compact(data,'Утренний обзор'),[('🔄 Обновить','report','morning')])
+            from app.services.morning import preview
+            s['page']='result'
+            return await show(message,key,s,await preview(followups.require_actor(actor(user,message))),[('🔄 Обновить','report','morning')])
         s['report']=value
         if s['section']=='network':
             s['point']='';s['store_name']='Сеть без РЦ'
@@ -407,6 +436,13 @@ async def input_text(message):
     async with serial(key):
         s=await load(key);field=s.get('input');text=message.text.strip()
         try:
+            if field=='buyer_profile':
+                from app.bot.loyalty_menu import buyer_text
+                from app.services.buyer_report import report as buyer_report
+                followups.require_actor(actor(message.from_user,message))
+                data=await buyer_report(text)
+                if data['status']=='OK':s.pop('input',None)
+                return await show(message,key,s,buyer_text(data),[])
             if field=='action_note':
                 if not text or len(text)>500: raise ValueError('Описание — от 1 до 500 символов.')
                 s['action_note']=text;return await draft_confirmation(message,key,s)

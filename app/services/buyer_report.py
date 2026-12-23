@@ -228,7 +228,7 @@ async def report(buyer,start='',end='',point_id='',view='overview',query='',sort
                 return dict(**scope,**cid)
             args=(cid,first,last,point)
             raw=',s.raw_json' if view=='letters' else ''
-            sales=await conn.fetch("""SELECT s.point_id,s.sale_id,s.sale_number,s.business_date,s.total_price,
+            sales=await conn.fetch("""SELECT s.point_id,s.sale_id,s.sale_number,s.business_date,s.sale_datetime,s.total_price,
                s.is_return,s.seller_name,s.seller_id,s.customer_id,s.customer_name,t.name store,
                b.status,b.response,(b.fingerprint=md5(s.raw_json::text)) fresh"""+raw+"""
                FROM retail_sales s LEFT JOIN retail_stores t USING(point_id)
@@ -240,4 +240,8 @@ async def report(buyer,start='',end='',point_id='',view='overview',query='',sort
                     i.quantity,i.unit_name,i.total_price,i.is_return FROM retail_sales s
                     JOIN retail_sale_items i USING(point_id,sale_id)"""+where+
                     ' AND NOT i.refused ORDER BY s.business_date,s.sale_datetime,s.point_id,s.sale_id,i.item_key',*args)
-    return dict(**scope,customer_id=str(cid),**build(sales,items,view,query,sort,offset,export_all))
+    data=build(sales,items,view,query,sort,offset,export_all)
+    if view=='overview':
+        from app.services.loyalty_insights import profile
+        data['activity']=profile(sales,last,get_settings().business_tz)
+    return dict(**scope,customer_id=str(cid),**data)

@@ -1,3 +1,5 @@
+from contextvars import ContextVar
+active_member = ContextVar("active_member",default=None)
 from functools import lru_cache
 from pydantic import SecretStr, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -5,7 +7,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     telegram_bot_token: str
-    telegram_allowed_user_ids: str
+    telegram_allowed_user_ids: str = ""
+    telegram_owner_id: int | None = Field(default=None, gt=0)
+    telegram_mini_app_url: str = "https://prichal-ai.bothost.tech/miniapp"
 
     openai_api_key: str
     openai_default_model: str = "gpt-5.6-luna"
@@ -91,11 +95,19 @@ class Settings(BaseSettings):
 
     @property
     def allowed_user_ids(self) -> set[int]:
+        ids=self.configured_ids
+        if active_member.get():
+            ids.add(active_member.get())
+        return ids
+
+    @property
+    def configured_ids(self) -> set[int]:
         result: set[int] = set()
         for item in self.telegram_allowed_user_ids.replace(";", ",").split(","):
             item = item.strip()
             if item:
                 result.add(int(item))
+        if self.telegram_owner_id: result.add(self.telegram_owner_id)
         return result
 
     @property

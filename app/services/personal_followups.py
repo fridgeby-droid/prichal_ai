@@ -182,14 +182,14 @@ def expired(job,stamp):
     return stamp-datetime.fromisoformat(job['claimed_at'])>timedelta(minutes=10)
 
 
-def claim(state,stamp):
+def claim(state,stamp,allow_tasks=True):
     # A send interrupted by restart has unknown delivery; never send it automatically again.
     for job in list(state['tasks'].values())+([state['morning_job']] if state.get('morning_job') else []):
         if job['status']=='SENDING' and expired(job,stamp): job['status']='DELIVERY_UNKNOWN'
         if job['status']=='PROCESSING' and expired(job,stamp): job['status']='WAITING';job['next_at']=stamp.isoformat()
     if not state['enabled']: return None
     candidates=[]
-    if state['tasks_enabled']:
+    if allow_tasks and state['tasks_enabled']:
         candidates=[t for t in state['tasks'].values() if t['status'] in ('PENDING','WAITING') and datetime.fromisoformat(t['next_at'])<=stamp]
     if state['morning'] and local(stamp).strftime('%H:%M')>=state['time']:
         day=str(closed(stamp));old=state.get('morning_job')
@@ -233,21 +233,11 @@ def fmt(value): return f'{Decimal(str(value)):,.2f}'.replace(',',' ').replace('.
 async def evaluate(job):
     if job['id'].startswith('morning:'):
         day=date.fromisoformat(job['day'])
-        if not ready(await coverage(),day,day): return None
-        from app.services.management_reports import report
-        base=day-timedelta(days=7)
-        data=await report(str(day),str(day),str(base),str(base),kind='comparison')
-        if not data.get('has_current_records'): return None
-        m=data['metrics'];change=m['revenue']['change']
-        lines=[f'Утренний обзор · {day}',f"Выручка: {fmt(m['revenue']['current'])} ₽",f"Платежей: {fmt(m['checks']['current'])}",f"Средний чек: {fmt(m['average']['current'])} ₽"]
-        base_ready=ready(await coverage(),base,base)
-        if base_ready and change: lines.append(f"К {base}: {fmt(change['percent'])}%")
-        else: lines.append('База сравнения не подтверждена загрузкой и сверкой.')
-        rows=data['dimensions']['stores']['rows'][:3]
-        for row in rows:
-            amount=fmt(row['current'])+' ₽' if row['observed_current'] else 'нет записей'
-            lines.append(f"{row['name']}: {amount}"+(f" · Δ {fmt(row['change']['absolute'])} ₽" if base_ready and row.get('change') and not row['observation_warning'] else ' · сравнение недоступно'))
-        return '\n'.join(lines),{'date':str(day)}
+        from app.services.morning import build,DEFAULTS
+        info=await coverage()
+        if not info.get('closed_through') or str(day)>info['closed_through']:return None
+        text=await build(day,job.get('digest',DEFAULTS),info)
+        return (text,{'date':str(day)}) if text else None
     first,last=date.fromisoformat(job['date_from']),date.fromisoformat(job['date_to'])
     if not ready(await coverage(),first,last): return None
     if job['metric']=='attachment_rate':
@@ -294,10 +284,20 @@ async def process(bot,user_id,job):
             return
         result=(f"Проверка {job['id']}: за три дня не удалось получить достаточные данные. Итог не рассчитан. Проверьте /loadstatus и список /tasks.",{'status':'INSUFFICIENT_DATA'})
     text,details=result
+    if '_policy' in job:
+        from app.services.telegram_access import access
+        if await access(user_id)!=job['_policy']:
+            await edit(user_id,lambda s:update_job(s,job,'WAITING',next_at=now().isoformat()))
+            return
     prepared=await edit(user_id,lambda s:update_job(s,job,'SENDING',claimed_at=now().isoformat(),result=details))
     if not prepared: return
     try:
-        message=await bot.send_message(user_id,text)
+        if job['id'].startswith('morning:'):
+            from aiogram.types import InlineKeyboardMarkup
+            from app.services.telegram_access import button
+            message=await bot.send_message(user_id,text,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button()]]))
+        else:
+            message=await bot.send_message(user_id,text)
     except Exception:
         logger.exception('Personal notification delivery uncertain')
         await edit(user_id,lambda s:update_job(s,job,'DELIVERY_UNKNOWN',result=details))
@@ -316,10 +316,22 @@ async def tick(bot):
                 subscribers={}
                 for row in keys:
                     uid=int(row['key'][len(PREFIX):])
-                    if uid not in get_settings().allowed_user_ids: continue
-                    job,watch,last=await edit(uid,lambda s:(claim(s,now()),s['enabled'] and s.get('letters_enabled'),s.get('letters_run')))
-                    if watch: subscribers[uid]=last
-                    if job: await process(bot,uid,job)
+                    from app.services.telegram_access import access,member
+                    from app.services.morning import options
+                    policy=await access(uid)
+                    if policy['role']=='revoked':continue
+                    full=policy['role'] in ('full','owner')
+                    with member(uid):
+                        def pick(s):
+                            job=claim(s,now(),full)
+                            if job and job['id'].startswith('morning:'):
+                                job['digest']=options(s,policy['rights'])
+                            return job,full and s['enabled'] and s.get('letters_enabled'),s.get('letters_run')
+                        job,watch,last=await edit(uid,pick)
+                        if watch: subscribers[uid]=last
+                        if job:
+                            job['_policy']=policy
+                            await process(bot,uid,job)
                 if subscribers:
                     from app.services.campaign import notify
                     await notify(bot,subscribers)

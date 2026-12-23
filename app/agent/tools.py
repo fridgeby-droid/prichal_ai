@@ -24,6 +24,25 @@ def _dump(data: dict | list) -> str:
 
 
 @tool
+async def loyalty_insights(view: str,date_to: str,date_from: str='',point_id: str='network',
+                           segment: str='',offset: int=0) -> str:
+    """Личный чат. efficiency — эффективность карт, средний чек, баллы и доля списаний в выручке.
+    signals — необычные операции по персональным картам. comebacks — возврат после перерыва от 30 дней.
+    Для этих разделов даты YYYY-MM-DD включительно до 92 дней. churn — отток регулярных,
+    rfm — сегменты на date_to. segment только для rfm: VIP, Постоянные, Новые, Засыпающие,
+    Потерянные, Высокий потенциал, Остальные. point_id network или ID. Страница 15 строк.
+    """
+    from app.services.personal_followups import require_actor
+    from app.services.loyalty_insights import report
+    require_actor((request_scope.get() or {}).get('actor'))
+    point=resolve_point(point_id)
+    args=dict(view=view,start=date_from,end=date_to,point_id=point,segment=segment)
+    result=await report(**args,offset=offset)
+    remember_report('loyalty_insights',dict(kind='loyalty-'+view,**args))
+    return _dump(validate_scope(result,point))
+
+
+@tool
 async def get_sales_breakdown(group_by: str, kind: str='previous', date_from: str='', date_to: str='',
                               point_id: str='', shift: str='', seller_id: str='', query: str='', match: str='',
                               amount: str='', comparison: str='', loyalty: str='', operation: str='', offset: int=0) -> str:
@@ -162,6 +181,11 @@ async def get_management_brief(kind: str, start: str = '', end: str = '', point_
     """
     from app.services.assistant_briefs import build
     point=resolve_point(point_id)
+    if kind=='morning':
+        from app.services.morning import preview
+        from app.services.personal_followups import require_actor
+        uid=require_actor((request_scope.get() or {}).get('actor'))
+        return _dump(dict(kind='morning',point_id=point or None,report_text=await preview(uid,point)))
     result=await build(kind,start,end,point,previous_start,previous_end)
     if kind=='sellers' and not result['errors']:
         remember_report('advanced',dict(kind='seller_comparison',start=start,end=end,point_id=point))

@@ -18,7 +18,13 @@ async def create():
     current=state.get('point_id')
     if current is not None and ('' if current=='network' else str(current))!=str(args.get('point_id') or ''):
         raise ValueError('Область диалога изменилась. Сначала получите нужный отчёт для новой области.')
-    if saved['kind']=='breakdown':
+    if saved['kind']=='loyalty_insights':
+        from app.services.personal_followups import require_actor
+        from app.services.loyalty_insights import report
+        require_actor(state.get('actor'))
+        data=await report(**{k:v for k,v in args.items() if k!='kind'},export_all=True)
+        rows=data.get('rows',[data.get('summary',{})])
+    elif saved['kind']=='breakdown':
         from app.services.sales_breakdown import report
         data=await report(**args,export_all=True)
         rows=[dict(section=section,**r) for section in ('rows','totals')
@@ -35,6 +41,8 @@ async def create():
         if args['view']=='overview':
             rows=[dict(section='summary',**data['summary'],**data['bonuses'])]+[
                 dict(section='product',**r) for r in rows]
+            if data.get('activity'):
+                rows.append(dict(section='activity',**data['activity']))
     elif saved['kind']=='detail':
         from app.services.detail_reports import report
         data=await report(**args,export_all=True)

@@ -82,6 +82,8 @@ def test_buttons(monkeypatch):
 
 
 def test_scheduler_delivery(monkeypatch):
+    from app.services import telegram_access
+    monkeypatch.setattr(telegram_access,'access',AsyncMock(return_value={'role':'full'}))
     s=dict(enabled=True,letters_enabled=True,letters_since='2026-12-19T05:06:00+00:00')
     async def edit(uid,fn):
         assert uid==1

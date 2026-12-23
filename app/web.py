@@ -32,7 +32,9 @@ logging.basicConfig(
 
 bot = Bot(settings.telegram_bot_token)
 bot.session.middleware(TelegramPresentation())
+from app.services.telegram_access import gate
 dp = Dispatcher()
+dp.update.outer_middleware(gate)
 dp.include_router(menu_router)
 dp.include_router(router)
 
@@ -80,6 +82,8 @@ app = FastAPI(
 
 
 from app.metrics_api import router as metrics_router
+from app.miniapp import router as mini_router
+app.include_router(mini_router)
 app.include_router(metrics_router)
 from app.performance_api import router as performance_router
 app.include_router(performance_router)

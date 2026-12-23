@@ -1893,7 +1893,9 @@ async def newdialog(message: Message) -> None:
 
 @router.message(Command('morning'))
 async def morning(message: Message) -> None:
-    await ai_text(message,request_text='Покажи утренний обзор по сети без РЦ за последний закрытый бизнес-день.')
+    if not _allowed(message) or message.chat.type!='private':return await _reject(message)
+    from app.services.morning import preview
+    await message.answer(await preview(message.from_user.id),parse_mode=None)
 
 
 @router.message(F.text)

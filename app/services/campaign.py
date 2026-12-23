@@ -215,16 +215,19 @@ async def notify(bot,users):
     for uid,previous in users.items():
         if previous==run:
             continue
-        alerts=await personal.edit(uid,lambda s:reserve(s,run,events))
-        for i in range(0,len(alerts),10):
-            prefs=await personal.edit(uid,lambda s:s.get('enabled') and s.get('letters_enabled'))
-            if not prefs:
-                break
-            text=['🎁 Собрано слово ПРИЧАЛ']
-            for event in alerts[i:i+10]:
-                text.append(f"{str(event['name'] or 'Покупатель')[:70]} · ID {event['cid']}\n"+
-                            f"Комплектов {event['number']} · {str(event['store'])[:60]} · {event['time']:%d.%m %H:%M}")
-            try:
-                await bot.send_message(uid,'\n\n'.join(text),parse_mode=None)
-            except Exception:
-                personal.logger.warning('Letter notification delivery unconfirmed')
+        from app.services.telegram_access import access,member
+        if (await access(uid))['role'] not in ('full','owner'):continue
+        with member(uid):
+            alerts=await personal.edit(uid,lambda s:reserve(s,run,events))
+            for i in range(0,len(alerts),10):
+                prefs=await personal.edit(uid,lambda s:s.get('enabled') and s.get('letters_enabled'))
+                if not prefs:
+                    break
+                text=['🎁 Собрано слово ПРИЧАЛ']
+                for event in alerts[i:i+10]:
+                    text.append(f"{str(event['name'] or 'Покупатель')[:70]} · ID {event['cid']}\n"+
+                                f"Комплектов {event['number']} · {str(event['store'])[:60]} · {event['time']:%d.%m %H:%M}")
+                try:
+                    await bot.send_message(uid,'\n\n'.join(text),parse_mode=None)
+                except Exception:
+                    personal.logger.warning('Letter notification delivery unconfirmed')
