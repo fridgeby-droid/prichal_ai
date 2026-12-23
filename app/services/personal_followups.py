@@ -322,7 +322,11 @@ async def tick(bot):
                     if policy['role']=='revoked':continue
                     full=policy['role'] in ('full','owner')
                     with member(uid):
+                        from app.services import routines
+                        pending=[]
                         def pick(s):
+                            if full and s.get('routines'):
+                                pending.append(routines.due(s,local(now())))
                             job=claim(s,now(),full)
                             if job and job['id'].startswith('morning:'):
                                 job['digest']=options(s,policy['rights'])
@@ -332,6 +336,8 @@ async def tick(bot):
                         if job:
                             job['_policy']=policy
                             await process(bot,uid,job)
+                        if pending and pending[0]:
+                            await routines.deliver(bot,uid,pending[0])
                 if subscribers:
                     from app.services.campaign import notify
                     await notify(bot,subscribers)

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Причал · Настройки</title>
+<title>Причал · Управление</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f2f5f3;color:#193e42;font:15px/1.45 system-ui,sans-serif}
 main{max-width:560px;margin:auto;padding:20px 16px 48px}header{background:#123d42;color:white;padding:19px;border-radius:20px}
@@ -15,11 +15,35 @@ nav{display:flex;gap:8px;margin-top:8px}nav button.active{background:#123d42;col
 label.row{display:flex;justify-content:space-between;align-items:center;gap:14px;min-height:46px;border-bottom:1px solid #edf2ef}
 input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}
 [hidden]{display:none!important}#status{position:sticky;top:6px;background:#fff2d6;padding:10px;border-radius:10px;z-index:2}#status:empty{display:none}
+#tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+#tabs button{margin:0;font-size:14px}
+.dates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.dates label{min-width:0}input{min-width:0}
+#sections article{background:#fff;margin:10px 0;padding:16px;border-radius:16px;overflow-wrap:anywhere}
+#sections article:first-child{background:#143f43;color:white;font-size:18px}
+#sections article div{padding:7px 0;border-top:1px solid #e6efec;font-size:14px}
+#sections article strong{display:block;padding-bottom:5px}
+.setting{display:grid;grid-template-columns:1fr 105px;align-items:center;gap:12px;border-bottom:1px solid #edf2ef;padding:6px 0}
+.setting input:not([type=checkbox]){margin:0;padding:6px}
+.setting label{display:flex;align-items:center;gap:7px}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js"></script><script defer src="/miniapp/ui.js"></script></head>
-<body><main><header><small>ПРИЧАЛ AI</small><h1>Личные настройки</h1><p id="role">Проверяем доступ…</p></header>
+<body><main><header><small>ПРИЧАЛ AI</small><h1 id="heading">Личные настройки</h1><p id="role">Проверяем доступ…</p></header>
 <div id="status" role="status">Загрузка…</div>
-<nav id="tabs" hidden><button class="active" id="daily">Утренний отчёт</button><button id="people">Доступ</button></nav>
+<nav id="tabs" hidden><button id="overview">Аналитика</button><button id="jobs">Поручения</button><button id="routine">Рассылки</button><button class="active" id="daily">Утренний отчёт</button><button id="people">Доступ</button></nav>
+<div id="dashboard" hidden><form id="filters"><section>
+<label>Раздел<select id="view"></select></label>
+<label>Магазин<select id="location"></select></label>
+<div class="dates"><label>Начало<input required type="date" id="from"></label><label>Конец<input required type="date" id="until"></label></div>
+<label id="sellerRow" hidden>ID продавца для карточки<input id="seller" inputmode="numeric" placeholder="Все учётки" pattern="[0-9]{0,18}"></label>
+<button>Показать отчёт</button></section></form>
+<div id="sections" aria-live="polite"></div><button id="more" class="alt" hidden>Следующая страница</button></div>
+<div id="tasks" hidden></div>
+<form id="schedule" hidden>
+<section><h2>Личные рассылки</h2><p id="scope"></p><p>Время Екатеринбурга. Недельные итоги приходят в понедельник, месячные — первого числа. Вечерняя сводка доступна с 12:00.</p>
+<div id="times"></div></section>
+<section><h2>Отклонения за день</h2><p>Сравнение с тем же днём прошлой недели. Включите рассылку отклонений и выберите пороги.</p><div id="limits"></div></section>
+<button>Сохранить расписание</button></form>
 <form id="settings" hidden>
 <section><h2>Расписание</h2><div id="toggles"></div>
 <label>Время по Екатеринбургу<input type="time" required id="time"></label>

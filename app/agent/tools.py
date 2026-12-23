@@ -24,6 +24,22 @@ def _dump(data: dict | list) -> str:
 
 
 @tool
+async def director_report(view:str,date_from:str,date_to:str,point_id:str='network',
+                          seller_id:str='',offset:int=0)->str:
+    """Личный чат. stores — паспорт, план и прогноз, sellers — рейтинг или карточка по ID,
+    clients — рейтинг, ушедшие, миграция, частота и бонусы, drivers — вклад цены и объёма.
+    home — сводка, quality — статус данных, campaign — акция. База той же длины перед периодом.
+    offset для следующих клиентов +10 или продавцов +20. Даты YYYY-MM-DD."""
+    from app.services.personal_followups import require_actor
+    from app.services.desk import report
+    from app.services.telegram_access import access
+    uid=require_actor((request_scope.get() or {}).get('actor'))
+    if (await access(uid))['role'] not in ('owner','full'):raise PermissionError
+    point=resolve_point(point_id)
+    return _dump(validate_scope(await report(view,date_from,date_to,point,seller_id,offset),point))
+
+
+@tool
 async def loyalty_insights(view: str,date_to: str,date_from: str='',point_id: str='network',
                            segment: str='',offset: int=0) -> str:
     """Личный чат. efficiency — эффективность карт, средний чек, баллы и доля списаний в выручке.

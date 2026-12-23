@@ -10,6 +10,7 @@ from pydantic import BaseModel,ConfigDict,Field
 from app.config import get_settings
 from app.services import telegram_access as acl, personal_followups as p, morning
 from app.services.period_reports import stores,point_filter
+from app.services import desk,routines
 
 router=APIRouter(prefix='/miniapp',include_in_schema=False)
 
@@ -37,6 +38,24 @@ class Form(BaseModel):
     month_day:bool
     four:bool
     detail:bool
+
+
+class Schedule(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    times:dict[str,str|None]
+    limits:dict[str,int|None]
+
+    def checked(self):
+        import re
+        if self.times.keys()!=routines.REPORTS.keys() or self.limits.keys()!=routines.RULES.keys():
+            raise ValueError
+        for key,t in self.times.items():
+            if t is not None and (not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',t)
+                                  or (key=='evening' and t<'12:00')):raise ValueError
+        for k,v in self.limits.items():
+            if v is not None and not 1<=v<={'empty':30,'returns':1000}.get(k,100):raise ValueError
+        if self.times['watch'] and not any(self.limits.values()):raise ValueError
+        return self.model_dump()
 
 
 class Grant(BaseModel):
@@ -75,7 +94,25 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
     if policy['role']=='revoked':raise HTTPException(403,'Доступ закрыт.')
     try:
         with acl.member(uid):
-            if action=='access':
+            full=policy['role'] in ('owner','full')
+            if action in ('desk','task','schedule') and not full:raise PermissionError
+            if action=='desk':
+                report=await desk.report(**{k:str(payload.get(k,'')) for k in ('view','start','end','point_id','seller_id')},
+                                         offset=int(str(payload.get('offset',0))))
+                return JSONResponse(report,headers={'Cache-Control':'no-store'})
+            if action=='task':
+                op=payload.get('op','list')
+                if op not in ('list','cancel','pause','resume'):raise ValueError
+                def tasks(s):
+                    if op!='list':p.task_action(s,op,str(payload.get('id','')))
+                    return [dict(id=t['id'],store=t['store'],metric=p.METRICS.get(t['metric'],t['metric']),
+                                 end=t['date_to'],status=t['status'],note=t.get('action_note',''),
+                                 result=(t.get('result') or {}).get('conclusion','')) for t in p.task_action(s,'list')]
+                return JSONResponse({'tasks':await p.edit(uid,tasks)},headers={'Cache-Control':'no-store'})
+            if action=='schedule':
+                cfg=Schedule.model_validate(payload).checked()
+                await p.edit(uid,lambda s:s.update(routines=cfg))
+            elif action=='access':
                 if policy['role']!='owner':raise PermissionError
                 form=Grant.model_validate(payload)
                 await acl.grant(uid,int(form.uid),form.role,form.rights)
@@ -90,7 +127,13 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
                                                 **morning.options(s,policy['rights'])))
             locations=[dict(id=r['point_id'],name=r['name']) for r in (await stores())['stores']]
             owner=policy['role']=='owner'
+            extras={}
+            if full:
+                extras=dict(views=desk.VIEWS,day=str(p.closed(p.now())),today=str(p.local(p.now()).date()),
+                            reports=routines.REPORTS,rules=routines.RULES,
+                            routines=await p.edit(uid,lambda s:s.get('routines') or routines.defaults()))
             return JSONResponse(dict(policy=policy,prefs=prefs,stores=locations,blocks=acl.BLOCKS,
+                **extras,
                 roles=acl.ROLES if owner else {},members=await acl.members(uid) if owner else []),
                 headers={'Cache-Control':'no-store'})
     except PermissionError:

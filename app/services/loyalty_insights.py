@@ -1,4 +1,5 @@
 """Local loyalty analysis. Customer IDs and personal cards are separate dimensions."""
+from app.services.bonus_identity import BONUS_CURRENT
 from collections import Counter, defaultdict, deque
 from datetime import timedelta
 from decimal import Decimal as D
@@ -182,7 +183,7 @@ async def report(view,start,end,point_id='',segment='',offset=0,export_all=False
     else:
         where='s.business_date BETWEEN $1 AND $2'
         args=(first,last,point)
-        fields=',b.status,b.response,(b.fingerprint=md5(s.raw_json::text)) fresh'
+        fields=f',b.status,b.response,({BONUS_CURRENT}) fresh'
         join='LEFT JOIN bonus_observations b USING(point_id,sale_id)'
     if fields:
         fields=',s.sale_datetime,s.sale_number,s.sale_id,s.seller_name,s.seller_id'+fields

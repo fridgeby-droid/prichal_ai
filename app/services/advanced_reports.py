@@ -1,4 +1,5 @@
 """Deterministic analytics of unique local sales; no remote calls or causal claims."""
+from app.services.bonus_identity import BONUS_CURRENT
 from app.services.report_presentation import clean_message
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
@@ -238,8 +239,8 @@ async def report(kind, start, end, point_id='', previous_start='', previous_end=
                 if len(items)>1000000:
                     raise ValueError('Более 1000000 строк; сузьте период')
             if kind=='loyalty':
-                bonuses=await conn.fetch('''SELECT s.point_id,s.sale_id,b.response,
-                    b.status='OK' AND b.fingerprint=md5(s.raw_json::text) AS current
+                bonuses=await conn.fetch(f'''SELECT s.point_id,s.sale_id,b.response,
+                    b.status='OK' AND {BONUS_CURRENT} AS current
                     FROM retail_sales s JOIN bonus_observations b USING(point_id,sale_id)
                     WHERE NOT s.deleted AND NOT s.is_return AND s.customer_id IS NOT NULL
                     AND s.business_date BETWEEN $1 AND $2 AND ($3::bigint IS NULL OR s.point_id=$3)

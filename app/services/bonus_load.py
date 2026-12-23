@@ -1,4 +1,5 @@
 """Resumable order-level observations, never an inferred loyalty ledger."""
+from app.services.bonus_identity import BONUS_CURRENT, SALE_SIGNATURE
 import asyncio
 import json
 import time
@@ -78,7 +79,13 @@ async def load(start=None, end=None, point=None, limit=100, refresh=False,
 async def _load(start=None,end=None,point=None,limit=100,refresh=False,
                 queue_mode='all',max_seconds=None):
     """Each sale commits separately. Global DB lock prevents competing loaders."""
+    repair = queue_mode == 'changed'
+    if repair:
+        if refresh or start is None or start != end:
+            raise ValueError('CHANGED_REQUIRES_ONE_DAY')
+        refresh = True
     filters={'all':'', 'new':' AND b.point_id IS NULL ',
+             'changed':f" AND NOT s.is_return AND b.status='OK' AND NOT {BONUS_CURRENT} ",
              'errors':" AND b.status='ERROR' AND b.attempted_at < now() - INTERVAL '24 hours' "}
     if queue_mode not in filters: raise ValueError('INVALID_BONUS_QUEUE')
     queue_filter=filters[queue_mode]
@@ -105,8 +112,8 @@ async def _load(start=None,end=None,point=None,limit=100,refresh=False,
                 if deadline is not None and time.monotonic()>=deadline:
                     return {**counts,'status':'PARTIAL_ERRORS' if counts['errors'] else 'BATCH_FINISHED',
                             'complete_history':False,'reason':'TIME_BUDGET'}
-                rows = await conn.fetch('''SELECT s.point_id,s.sale_id,s.raw_json,
-                    md5(s.raw_json::text) fingerprint FROM retail_sales s
+                rows = await conn.fetch(f'''SELECT s.point_id,s.sale_id,s.raw_json,
+                    {SALE_SIGNATURE} fingerprint FROM retail_sales s
                     LEFT JOIN bonus_observations b USING(point_id,sale_id)
                     WHERE NOT s.deleted AND s.customer_id IS NOT NULL
                     AND ($1::date IS NULL OR s.business_date >= $1)
@@ -141,7 +148,12 @@ async def _load(start=None,end=None,point=None,limit=100,refresh=False,
                             error = str(exc)
                         status = ('UNSUPPORTED' if error == 'ACTION_MISSING_OR_UNSUPPORTED' else 'ERROR')
                         if pacer.failures==failures_before: pacer.failure()
-                await conn.execute('''INSERT INTO bonus_observations
+                if repair and status != 'OK':
+                    # Preserve the last observation on failure. failed_keys prevents a loop.
+                    status = 'ERROR'
+                    error = error or 'INVALID_SALE_KEY'
+                else:
+                    await conn.execute('''INSERT INTO bonus_observations
                     (point_id,sale_id,fingerprint,status,response,attempted_at,error_code)
                     VALUES($1,$2,$3,$4,$5::jsonb,now(),$6)
                     ON CONFLICT(point_id,sale_id) DO UPDATE SET
@@ -181,7 +193,11 @@ async def plan(start=None, end=None, point=None):
             WHERE l.locktype='advisory' AND l.classid=0 AND l.objid=$1
               AND l.objsubid=1
               AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())''', LOCK)
-        counts = dict(await conn.fetchrow('''SELECT COUNT(*) local_sales,
+        single_day = start is not None and start == end
+        changed_sql = (f"COUNT(*) FILTER(WHERE s.customer_id IS NOT NULL AND NOT s.is_return "
+                       f"AND b.status='OK' AND NOT {BONUS_CURRENT})" if single_day else 'NULL::bigint')
+        counts = dict(await conn.fetchrow(f'''SELECT COUNT(*) local_sales,
+            {changed_sql} changed_saved,
             COUNT(*) FILTER(WHERE s.customer_id IS NULL) excluded_without_customer,
             COUNT(*) FILTER(WHERE s.customer_id IS NOT NULL AND b.status='OK') saved_ok,
             COUNT(*) FILTER(WHERE s.customer_id IS NOT NULL AND b.status='UNSUPPORTED') unsupported_saved,
@@ -210,9 +226,10 @@ async def plan(start=None, end=None, point=None):
         'pacing':'START_TO_START_ADAPTIVE_3_TO_1_5_SECONDS',
         'minimum_pause_seconds':MIN_DELAY,
         'timing_note':f'Интервал между началами запросов от {MIN_DELAY:g}с включает время ответа и БД; дополнительное ожидание может быть нулевым. minimum_spacing_hours — теоретический предел интервалов, не ETA. Фактическая скорость в bonus_progress.',
-        'changed_saved':None,'freshness_checked':False,'uuid_validation_performed':False,
+        'changed_saved':counts.get('changed_saved'),'freshness_checked':single_day,'uuid_validation_performed':False,
         'queue_order':'NEW_FIRST_THEN_OLDEST_ERRORS','saby_requests_made':0,'recent_errors':errors,
-        'note':'Лёгкий подсчёт по локальным полям. Контрольные суммы и UUID не проверялись; pending_requests — оценка по наличию ключа. Это не полнота Saby.',
+        'note':('changed_saved — покупки с устаревшим успешным ответом. Они не входят в pending_requests. Для них используйте load --changed-only за этот день.'
+                if single_day else 'Лёгкий подсчёт по локальным полям. Для проверки актуальности укажите один день.'),
         'loader_lock_sessions':[
         {k:(str(v) if k=='state_change' and v is not None else v) for k,v in dict(r).items()}
         for r in lock_sessions],
@@ -252,9 +269,9 @@ def inventory(rows):
 
 async def report(start, end, point=None):
     async with pool().acquire() as conn:
-        rows = await conn.fetch('''SELECT s.point_id,s.sale_id,s.is_return,s.customer_id,
+        rows = await conn.fetch(f'''SELECT s.point_id,s.sale_id,s.is_return,s.customer_id,
             b.status,b.response,b.attempted_at,
-            (b.fingerprint=md5(s.raw_json::text)) fresh,
+            ({BONUS_CURRENT}) fresh,
             p.revenue,p.checks,p.fallback
             FROM retail_sales s LEFT JOIN bonus_observations b USING(point_id,sale_id)
             LEFT JOIN LATERAL (SELECT
@@ -296,7 +313,10 @@ def summarize(rows):
         if (body.get('cardId') or body.get('personalCardId')) and revenue is not None:
             card_revenue += Decimal(str(revenue)); card_purchases += 1
     purchases = sum(not r['is_return'] for r in rows)
+    changed = sum(1 for r in rows if not r['is_return'] and r.get('customer_id',1) is not None
+                  and r['status']=='OK' and not r['fresh'])
     return {'local_purchases':purchases,'bonus_responses_current':known,
+            'changed_saved_purchases':changed,
             'no_card_by_owner_rule':no_card,
             'unconfirmed_purchases':purchases-known-no_card,'payment_revenue':str(total),
             'missing_payment_purchases':missing_payments,'fallback_payment_rows':fallback,
@@ -311,5 +331,5 @@ def summarize(rows):
             'note':'Предварительно. Покупка = уникальная продажа, не платёжная строка. '
                    'Период по business_date продажи; возвраты исключены. '
                    'Доля — известные списания / доступная платёжная выручка; бонусы в баллах, '
-                   'денежный курс отдельно не подтверждён. Начисления — к начислению, '
+                   '1 балл списания = 1 ₽. Начисления — к начислению, '
                    'не журнал проведённых операций. Карты и балансы — наблюдения, не полный реестр.'}

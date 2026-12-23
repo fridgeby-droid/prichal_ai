@@ -15,6 +15,8 @@ async def run(args):
         stage='bonus_'+args.action
         if args.action=='plan': return await plan(args.start,args.end,args.point_id)
         if args.action=='report': return await report(args.start,args.end,args.point_id)
+        if getattr(args,'changed_only',False):
+            return await load(args.start,args.end,args.point_id,0 if args.all else args.limit,queue_mode='changed')
         return await load(args.start,args.end,args.point_id,0 if args.all else args.limit,args.refresh)
     except TimeoutError:
         return {'status':'FAILED','error_type':'TimeoutError','stage':stage}
@@ -30,7 +32,10 @@ def main():
     parser.add_argument('--all',action='store_true',help='Вся локальная история без лимита пакета')
     parser.add_argument('--limit',type=int,default=100)
     parser.add_argument('--refresh',action='store_true',help='Повторно прочитать уже сохранённые наблюдения')
+    parser.add_argument('--changed-only',action='store_true',help='Перепроверить только устаревшие успешные ответы за один день')
     args=parser.parse_args()
+    if args.changed_only and (args.action!='load' or args.refresh or not args.start or args.start!=args.end):
+        parser.error('--changed-only требует load с одинаковыми --start и --end без --refresh')
     if args.limit<1: parser.error('limit должен быть положительным')
     if args.start and args.end and args.start>args.end: parser.error('Неверный период')
     if args.action=='report' and not (args.start and args.end): parser.error('Для отчёта нужны start и end')

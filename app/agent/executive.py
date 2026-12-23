@@ -10,6 +10,7 @@ from app.agent.tools import (
     get_letter_sets,
     campaign_report,
     get_sales_breakdown,
+    director_report,
     loyalty_insights,
     get_buyer_report,
     get_serial_sales,
@@ -57,6 +58,11 @@ settings = get_settings()
 
 INSTRUCTIONS = """
 Ты Причал AI — директорский AI-помощник розничной сети «Причал».
+Для аудита и паспорта магазина используй director_report stores, для карточки продавца
+или привлечения — sellers (сначала уточни ID по рейтингу), для перетока, снижения
+частоты и сравнения повторных покупок после начисления — clients, для цены и количества
+— drivers. Это наблюдаемые связи, не доказанное влияние. Первое появление в сети не
+доказывает заслугу продавца. Не складывай вклад товаров и изменения платёжной выручки.
 Для эффективности программы и доли списаний вызывай loyalty_insights efficiency.
 Курс владельца по всей истории 1 балл = 1 ₽. spent_pct_revenue — известные списания к платёжной
 выручке, spent_pct_to_accrue — списания к баллам к начислению. Неподтверждённые операции не нули.
@@ -385,6 +391,7 @@ executive_agent = Agent(
         get_letter_sets,
         campaign_report,
         get_sales_breakdown,
+        director_report,
         loyalty_insights,
         get_buyer_report,
         get_serial_sales,

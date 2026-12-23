@@ -1,4 +1,5 @@
 """Customer-scoped purchases. Sale totals, line totals and bonus observations stay separate."""
+from app.services.bonus_identity import BONUS_CURRENT
 import os
 import re
 from datetime import date, datetime
@@ -228,9 +229,9 @@ async def report(buyer,start='',end='',point_id='',view='overview',query='',sort
                 return dict(**scope,**cid)
             args=(cid,first,last,point)
             raw=',s.raw_json' if view=='letters' else ''
-            sales=await conn.fetch("""SELECT s.point_id,s.sale_id,s.sale_number,s.business_date,s.sale_datetime,s.total_price,
+            sales=await conn.fetch(f"""SELECT s.point_id,s.sale_id,s.sale_number,s.business_date,s.sale_datetime,s.total_price,
                s.is_return,s.seller_name,s.seller_id,s.customer_id,s.customer_name,t.name store,
-               b.status,b.response,(b.fingerprint=md5(s.raw_json::text)) fresh"""+raw+"""
+               b.status,b.response,({BONUS_CURRENT}) fresh"""+raw+"""
                FROM retail_sales s LEFT JOIN retail_stores t USING(point_id)
                LEFT JOIN bonus_observations b USING(point_id,sale_id)"""+where+
                ' ORDER BY s.business_date,s.sale_datetime,s.point_id,s.sale_id',*args)

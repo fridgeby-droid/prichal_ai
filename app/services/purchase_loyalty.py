@@ -1,4 +1,5 @@
 """Bounded-memory purchase/loyalty analysis over saved observations."""
+from app.services.bonus_identity import BONUS_CURRENT
 import json
 from decimal import Decimal
 from app.db.database import pool
@@ -48,7 +49,7 @@ def finish(group,total_count,total_amount):
 
 
 def purchase_sql(op,with_bonuses=True,ordered=True):
-    fields=',b.status,b.response,(b.fingerprint=md5(s.raw_json::text)) fresh' if with_bonuses else ''
+    fields=f',b.status,b.response,({BONUS_CURRENT}) fresh' if with_bonuses else ''
     join='LEFT JOIN bonus_observations b USING(point_id,sale_id)' if with_bonuses else ''
     order='ORDER BY s.total_price DESC NULLS LAST,s.point_id,s.sale_id' if ordered else ''
     return f'''SELECT s.point_id,s.sale_id,s.sale_number,s.business_date,s.business_shift_type,s.total_price,

@@ -1,4 +1,5 @@
 """Deterministic local reports: item comparisons, customer card, payment anomalies."""
+from app.services.bonus_identity import BONUS_CURRENT
 from app.services.report_presentation import clean_message
 import json
 from datetime import date,datetime
@@ -65,10 +66,10 @@ async def customer_card(customer_id,end,offset=0):
                 FROM retail_sales s JOIN retail_stores t USING(point_id)
                 WHERE NOT s.deleted AND NOT s.is_return AND s.customer_id=$1 AND s.business_date<=$2
                 GROUP BY s.point_id ORDER BY s.point_id''',cid,last)]
-            bonuses=dict(await conn.fetchrow('''SELECT COUNT(*) eligible_purchases,
-                COUNT(*) FILTER(WHERE b.status='OK' AND b.fingerprint=md5(s.raw_json::text)) current_responses,
-                SUM((b.response->>'bonusDec')::numeric) FILTER(WHERE b.status='OK' AND b.fingerprint=md5(s.raw_json::text)) known_debit,
-                SUM((b.response->>'bonusInc')::numeric) FILTER(WHERE b.status='OK' AND b.fingerprint=md5(s.raw_json::text)) known_to_accrue,
+            bonuses=dict(await conn.fetchrow(f'''SELECT COUNT(*) eligible_purchases,
+                COUNT(*) FILTER(WHERE b.status='OK' AND {BONUS_CURRENT}) current_responses,
+                SUM((b.response->>'bonusDec')::numeric) FILTER(WHERE b.status='OK' AND {BONUS_CURRENT}) known_debit,
+                SUM((b.response->>'bonusInc')::numeric) FILTER(WHERE b.status='OK' AND {BONUS_CURRENT}) known_to_accrue,
                 MAX(b.attempted_at) last_attempt
                 FROM retail_sales s LEFT JOIN bonus_observations b USING(point_id,sale_id)
                 WHERE NOT s.deleted AND NOT s.is_return AND s.customer_id=$1 AND s.business_date<=$2''',cid,last))

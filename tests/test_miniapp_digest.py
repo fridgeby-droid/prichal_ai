@@ -22,6 +22,7 @@ def test_morning_week_month_and_forecast():
     assert '31.12 · +300,0%' in text and '07.12 · +150,0%' in text
     assert 'С начала месяца · 800 ₽' in text and '3 543 ₽' in text
     assert 'Чеков 2 ·' in text and '4 недели' in text
+    assert 'Средний чек' in text and 'СЧ' not in text
     assert 'Вывод' not in text
     rows.pop(1)
     assert 'прогноз недоступен' in m.render(day,rows,{'1':'А'},dict(has_local_sales=True),m.DEFAULTS)
@@ -34,6 +35,39 @@ def test_short_month_and_permissions():
     assert opts['blocks']==['month']
     d=date(2026,3,31)
     assert 'нет такого числа' in m.render(d,[row(d)],{'1':'А'},dict(has_local_sales=True),opts)
+
+
+def test_digest_display():
+    assert m.number('46.500000')=='46,5'
+    assert m.number('358.0')=='358'
+    assert m.number(1030)=='1 030'
+    d=date(2026,12,22)
+    text=m.render(d,[row(d),dict(row(d),shift_type='NIGHT')],{'1':'А'},dict(has_local_sales=True),dict(m.DEFAULTS,detail=True))
+    assert '\n\n☀️ Дневная смена · 100 ₽\nЧеков 2' in text
+    assert '\n\n🌙 Ночная смена · 100 ₽\nЧеков 2' in text
+
+
+def test_digest_partial_cards():
+    data=dict(with_card=dict(purchases=21,share_pct=2.05,average=705),
+              without_card=dict(purchases=700,average=383),unknown=dict(purchases=302),
+              inc=729,spent=None,spent_pct_revenue=None)
+    counts=dict(new_count=22,returned=31)
+    text=m.loyalty_text(data,counts)
+    assert 'Средний чек с картой' in text and 'Средний чек без карты' in text
+    assert 'Статус карты неизвестен · 302' in text and 'Списано · —' in text
+    assert 'н/д%' not in text and '2,05%' in text
+    assert 'Списано · 0 бал. (0,00% выручки)' in m.loyalty_text(dict(data,spent=0,spent_pct_revenue=0),counts)
+
+
+def test_bonus_day_reasons():
+    from scripts.diagnose_bonus_day import summarize
+    r=dict(point_id=1,customer_id=2,status='OK',fresh=True,response={'cardId':'3','bonusInc':9})
+    result=summarize([r,dict(r,customer_id=None),dict(r,status=None),dict(r,status='UNSUPPORTED'),
+                      dict(r,fresh=False),dict(r,status='ERROR'),dict(r,response={})])
+    assert result['purchases']==7 and result['with_card']==1 and result['without_card']==1
+    assert result['unknown']==5 and set(result['unknown_reasons'].values())=={1}
+    assert result['known_points']=={'to_accrue':'9','spent':None}
+    assert sum(result['by_point']['1'].values())==7
 
 
 def test_owner_only(monkeypatch):
