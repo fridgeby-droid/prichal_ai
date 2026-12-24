@@ -15,7 +15,11 @@ RULE_PATH=Path(__file__).resolve().parents[2]/'data'/'analytics-rules.json'
 
 
 def rules():
-    data=json.loads(RULE_PATH.read_text(encoding='utf-8'))
+    try:
+        data=json.loads(RULE_PATH.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        # Database rules are loaded separately even if the optional defaults are absent.
+        return {'crosssell': [], 'substitution': []}
     for kind in ('crosssell','substitution'):
         seen=set()
         for rule in data.get(kind,[]):

@@ -6,12 +6,15 @@ from app.services import desk, personal_followups as p, telegram_access as acl
 from app.services.morning import base
 from app.db.database import pool
 
-REPORTS={'evening':'Вечерняя сводка','week':'Неделя','month':'Месяц',
+REPORTS={'evening':'Вечерняя сводка','week':'Неделя','month':'Месяц','ceo':'Директорский отчёт по понедельникам',
          'team':'Продавцы за неделю','buyers':'Клиенты за неделю','watch':'Отклонения за день'}
 RULES={'revenue':('Падение выручки, %',15),'average':('Падение среднего чека, %',10),
        'checks':('Падение числа чеков, %',15),'returns':('Рост возвратов, %',30),
        'cards':('Снижение доли карт, п.п.',10),'empty':('Нет продаж популярного товара, дней',3),
-       'plan':('Отставание от плана, %',10)}
+       'plan':('Отставание от плана, %',10),
+       'bonus_spike':('Разовое списание от, баллов',1000),
+       'snacks':('Падение доли закусок к розливу, п.п.',10),
+       'seller_drop':('Падение среднего чека продавца, % (от 10 чеков)',20)}
 
 
 def defaults():
@@ -53,7 +56,11 @@ def due(state,local):
             if mode=='month' and local.day!=1:continue
             if mode=='week' and local.weekday()!=custom['weekday']:continue
         elif kind=='month' and local.day!=1:continue
-        elif kind in ('week','team','buyers') and local.weekday()!=0:continue
+        elif kind in ('week','team','buyers','ceo') and local.weekday()!=0:continue
+        if kind=='ceo':
+            return kind,a,b,state.get('digest',{}).get('point',''),dict(sections=cfg.get('sections'),
+                tasks=[dict(id=x['id'],status=x['status'],store=x.get('store'),point_id=x.get('point_id'),
+                    date_to=x.get('date_to'),result=x.get('result')) for x in state['tasks'].values() if x['status']=='DONE'])
         if kind=='watch' and not any(cfg['limits'].values()):continue
         if custom:return kind,a,b,custom['point'],custom
         return kind,a,b,state.get('digest',{}).get('point',''),cfg
@@ -107,6 +114,7 @@ async def watch(day,point_id,limits,info):
                 FROM products WHERE freq>=10) t WHERE pos<=10 AND recent=0""",start-14*desk.DAY,start,day,point):
                 absent[r['point_id']].append(r['product'])
     parts=[]
+    extra=await extra_signals(day,prev,point,limits)
     for pid,name in names.items():
         if point and point!=pid:continue
         store=[r for r in rows if r['point_id']==pid]
@@ -114,6 +122,7 @@ async def watch(day,point_id,limits,info):
         ratios=[share(cards[d,pid]) for d in (day,prev)]
         plan=desk.plan_total(a,plans) if {r['shift_type'] for r in a}=={'DAY','NIGHT'} else None
         flags=thresholds(base(a),base(b),limits,plan,ratios if None not in ratios else None)
+        flags.extend(extra[pid])
         if absent[pid] and len({r['business_date'] for r in store if r['business_date']>=start-14*desk.DAY})==n+14:
             flags.append(f"Без продаж {n} дн. · "+', '.join(absent[pid]))
         if flags:parts.append(desk.lines(name,flags))
@@ -126,6 +135,9 @@ async def compose(job):
         info=await p.coverage()
         if str(b)>info['closed_through'] or not p.ready(info,a,b):return None
         if kind=='watch':return await watch(b,point,cfg['limits'],info)
+        if kind=='ceo':
+            from app.services.board import weekly,SECTIONS
+            return await weekly(a,b,point,cfg.get('sections') or SECTIONS,cfg['tasks'])
         if kind.startswith('custom:'):
             from app.services.control import custom
             return await custom(cfg,a,b)
@@ -170,3 +182,36 @@ async def deliver(bot,uid,job):
     except Exception:
         p.logger.exception('Uncertain routine delivery, skipped retry')
 
+
+async def extra_signals(day,prev,point,limits):
+    from app.services import control_insights as ci
+    flags=defaultdict(list)
+    if limits.get('snacks'):
+        observed=[]
+        for d in (prev,day):
+            data=await ci.joint(d,d,point,'розлив','снеки|рыба',10)
+            observed.append({int(x['point_id']):x['rate'] for x in data['stores'] if x['rate'] is not None})
+        old,new=observed
+        for pid in old.keys() & new.keys():
+            if round(old[pid]-new[pid],2)>=limits['snacks']:
+                flags[pid].append(f"Закуски к розливу · {old[pid]}% → {new[pid]}%")
+    if limits.get('bonus_spike') or limits.get('seller_drop'):
+        async with pool().acquire() as conn,conn.transaction(readonly=True):
+            if limits.get('bonus_spike'):
+                counts=defaultdict(int)
+                for r in await desk.read_sales(conn,day,day,point):
+                    if r['group']=='with_card' and r['spent'] is not None and r['spent']>=limits['bonus_spike']:
+                        counts[r['point_id']]+=1
+                for pid,n in counts.items():flags[pid].append(f"Списания от {limits['bonus_spike']} баллов · {n}")
+            if limits.get('seller_drop'):
+                observed=[]
+                for d in (prev,day):
+                    rows=await conn.fetch(desk.detail.PAYMENTS,d,d,point,None,None)
+                    observed.append({(r['point_id'],r['seller_id'],r['shift_type']):r for r in rows
+                                     if r['seller_id'] and r['checks']>=10})
+                old,new=observed
+                for key in old.keys() & new.keys():
+                    a,b=(r['revenue']/r['checks'] for r in (old[key],new[key]))
+                    if a and 100*(a-b)>=limits['seller_drop']*a:
+                        flags[key[0]].append(f"{new[key]['seller_name']} · средний чек {(b-a)*100/a:+.1f}%")
+    return flags

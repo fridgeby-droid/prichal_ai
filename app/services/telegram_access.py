@@ -9,7 +9,7 @@ from app.db.database import pool
 PREFIX='assistant:access:v1:'
 BLOCKS={'shifts':'Смены','stores':'Магазины','month':'С начала месяца и прогноз',
         'sellers':'Продавцы','products':'Товары','loyalty':'Бонусы и клиенты',
-        'letters':'Акция ПРИЧАЛ','alerts':'Отклонения и проверки'}
+        'letters':'Акция ПРИЧАЛ','alerts':'Отклонения и проверки','tenders':'Наличные и безналичные'}
 ROLES={'reader':['month','shifts'],'manager':['month','shifts','stores','products','sellers'],
        'director':list(BLOCKS),'full':list(BLOCKS),'revoked':[]}
 
@@ -23,7 +23,8 @@ def resolve(uid,stored):
     if uid==cfg.telegram_owner_id:
         return {'role':'owner','rights':list(BLOCKS)}
     if stored:
-        return decode(stored)
+        data=decode(stored)
+        return dict(data,rights=list(BLOCKS)) if data['role']=='full' else data
     role='full' if uid in cfg.configured_ids else 'revoked'
     return dict(role=role,rights=ROLES[role])
 

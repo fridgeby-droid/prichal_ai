@@ -1,2 +1,2 @@
-APP_VERSION = "0.4.0"
-BUILD_TAG = "management-bonus-history"
+APP_VERSION = "0.5.0"
+BUILD_TAG = "retail-director"

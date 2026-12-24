@@ -8,6 +8,19 @@ from app import miniapp
 from app.services import control as c, control_insights as ci, routines as r, personal_followups as p
 
 
+@pytest.mark.parametrize('time,expected',[('07:59','2026-12-21'),('08:00','2026-12-22')])
+def test_joint_current_month(time,expected):
+    stamp=datetime.fromisoformat('2026-12-23T'+time+'+05:00')
+    assert ci.joint_month_end('2026-12-01','2026-12-31',stamp)==expected
+    assert ci.joint_month_end('2026-11-01','2026-11-30',stamp)=='2026-11-30'
+    assert ci.joint_month_end('2026-12-01','2026-12-25',stamp)=='2026-12-25'
+
+
+def test_joint_no_finished_days():
+    with pytest.raises(ValueError,match='бизнес-дней'):
+        ci.joint_month_end('2026-12-01','2026-12-31',datetime.fromisoformat('2026-12-02T07:59+05:00'))
+
+
 def test_registration():
     from app.agent.executive import executive_agent
     assert {'growth_analysis','management_workspace'}<={t.name for t in executive_agent.tools}
@@ -70,6 +83,104 @@ def test_basket_pairs_once():
     assert x['top_pairs']==[('Эль','Лещ',1)]
     assert len(x['sellers'])==2
     assert ci.baskets(batches,'эль','сыр',10)['scenario_rub'] is None
+
+
+def test_joint_ale_without_rule_file(tmp_path,monkeypatch):
+    from app.services import business_insights as bi
+    from unittest.mock import MagicMock
+    monkeypatch.setattr(bi,'RULE_PATH',tmp_path/'missing.json')
+    assert bi.rules()=={'crosssell':[],'substitution':[]}
+    monkeypatch.setattr(bi,'rules',MagicMock(side_effect=AssertionError('unexpected rules lookup')))
+    monkeypatch.setattr(ci.desk.periods,'period',lambda a,b:(date.fromisoformat(a),date.fromisoformat(b)))
+    point=AsyncMock(return_value=5635)
+    monkeypatch.setattr(ci.desk.periods,'point_filter',point)
+    monkeypatch.setattr(ci.c.p,'coverage',AsyncMock(return_value={'closed_through':'2026-12-22'}))
+    conn=MagicMock()
+    conn.transaction.return_value=MagicMock()
+    conn.fetchval=AsyncMock(return_value=None)
+    async def cursor(sql,a,b,pid,**kwargs):
+        assert (a,b,pid)==(date(2026,12,1),date(2026,12,22),5635)
+        for sale,items in enumerate([[1,2,2,3],[1,2],[2,3],[1]]):
+            for item in items:
+                yield dict(point_id=pid,sale_id=sale,product_uuid=None,product_id=item,
+                           name=['','СЛИВОЧНЫЙ ЭЛЬ','Сыр','Рыба'][item],total_price=Decimal('10'),
+                           seller_id=1,seller_name='Test')
+    conn.cursor=cursor
+    db=MagicMock()
+    db.acquire.return_value.__aenter__.return_value=conn
+    monkeypatch.setattr(ci,'pool',lambda:db)
+    result=asyncio.run(ci.analyze('joint','2026-12-01','2026-12-22','5635',source='сливочный эль'))
+    point.assert_awaited_once_with('5635')
+    assert result['joint']['eligible']==3
+    assert result['joint']['often_with_base']==[('Сыр',2),('Рыба',1)]
+
+
+def test_seller_ranking_and_branch_scenarios():
+    beer=('b','Эль','РОЗЛИВ',400)
+    fish=('f','Лещ','Рыба',80)
+    rows=[]
+    for pid,sid,n,hits,shift in [(5635,1,49,49,'DAY'),(5635,2,50,30,'DAY'),
+                                 (5635,3,100,20,'NIGHT'),(398,2,55,33,'NIGHT')]:
+        for i in range(n):
+            rows.append((pid,sid,str(sid),[beer,beer]+([fish,fish] if i<hits else []),shift,str(pid)))
+    result=ci.baskets(rows,'розлив','снеки|рыба',10,50)
+    assert [r['eligible'] for r in result['sellers']]==[55,50,100]
+    assert result['sellers'][1]['rate']==60
+    assert result['eligible']==254 and result['with_addon']==132
+    assert result['recommendations'][0]['purchases']==132
+    assert result['stores'][0]['best_seller_scenario']['scenario_rub']==6400
+    assert result['stores'][1]['best_seller_scenario'] is None
+    assert result['stores'][0]['scenario_rub']==1600
+    assert sum(r['eligible'] for r in result['shifts'] if r['point_id'] is None)==254
+    assert result['shifts'][0]['eligible']==99
+    assert ci.baskets(rows,'розлив','сыр',10)['scenario_rub'] is None
+
+
+def test_goal_attachment(monkeypatch):
+    data=dict(kind='goal',metrics=['attachment'],name='Закуски',source='розлив',extra='рыба|снеки',
+              target=40,point='5635',seller='2')
+    with pytest.raises(ValueError):c.Entry(**dict(data,target=101))
+    with pytest.raises(ValueError):c.Entry(**dict(data,extra=''))
+    record=c.update({},'save',c.Entry(**data))[0]
+    monkeypatch.setattr(c.periods,'stores',AsyncMock(return_value={'stores':[]}))
+    monkeypatch.setattr(c.periods,'point_filter',AsyncMock(return_value=5635))
+    day=date(2026,12,22)
+    for n,h,status in [(50,20,'достигнута'),(50,19,'Ниже цели'),(0,0,'Нет покупок')]:
+        joint=AsyncMock(return_value=dict(eligible=n,both=h,rate=c.ratio(h,n,100)))
+        monkeypatch.setattr(ci,'joint',joint)
+        assert status in asyncio.run(c.custom(record,day,day))
+        joint.assert_awaited_once_with(day,day,5635,'розлив','рыба|снеки',10,seller_id=2)
+
+
+def test_batumskaya_route_and_month(monkeypatch):
+    import json
+    from agents.tool_context import ToolContext
+    from app.agent import executive,tools
+    agent=executive.agent_for_request('Сравни продавцов Батумской 5 по допродажам снеков и рыбы к розливу')
+    names={t.name for t in agent.tools}
+    assert 'opportunity_rules' not in names and 'growth_analysis' in names
+    assert executive.agent_for_request('Покажи правила допродаж') is executive.executive_agent
+    monkeypatch.setattr(p,'now',lambda:datetime.fromisoformat('2026-12-23T09:00+05:00'))
+    monkeypatch.setattr(tools,'_control_uid',AsyncMock(return_value=1))
+    analyze=AsyncMock(return_value={'ok':True})
+    monkeypatch.setattr(ci,'analyze',analyze)
+    def invoke(t,**args):
+        body=json.dumps(args)
+        context=ToolContext(context=None,tool_name=t.name,tool_call_id='test',tool_arguments=body)
+        return asyncio.run(t.on_invoke_tool(context,body))
+    invoke(tools.growth_analysis,view='joint',date_from='2026-12-01',date_to='2026-12-31',
+           point_id='5635',source='розлив',extra='снеки|рыба',min_purchases=50)
+    analyze.assert_awaited_once_with('joint','2026-12-01','2026-12-22','5635','','розлив','снеки|рыба',10,50,0)
+    report=AsyncMock(return_value={})
+    monkeypatch.setattr(c.desk,'report',report)
+    from app.services import telegram_access
+    monkeypatch.setattr(telegram_access,'access',AsyncMock(return_value={'role':'owner'}))
+    token=tools.request_scope.set({'actor':{'private':True,'user_id':1}})
+    try:
+        invoke(tools.director_report,view='stores',date_from='2026-12-01',date_to='2026-12-31')
+    finally:
+        tools.request_scope.reset(token)
+    assert report.await_args.args[2]=='2026-12-22'
 
 
 def test_visits():

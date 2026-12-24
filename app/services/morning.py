@@ -156,6 +156,9 @@ def render(day,rows,names,info,opts):
 
 
 async def extra(key,day,point):
+    if key=='tenders':
+        from app.services.tenders import digest
+        return await digest(day,int(point) if point else None)
     from app.services import detail_reports,loyalty_insights,campaign
     args=(day,day,int(point) if point else None,None,None)
     if key in ('sellers','products'):
@@ -208,7 +211,7 @@ async def build(day,opts,info,manual=False):
         rows=await conn.fetch(periods.PAYMENTS_SQL,first,day,point)
     text=render(day,rows,names,info,opts)
     if not text:return None
-    for key in ('sellers','products','loyalty','letters','alerts'):
+    for key in ('tenders','sellers','products','loyalty','letters','alerts'):
         if key in opts['blocks']:
             try:text+='\n\n'+await extra(key,day,opts['point'])
             except Exception:

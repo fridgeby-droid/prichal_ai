@@ -2,7 +2,31 @@ import json
 from app.agent.report_scope import resolve_point,remember_store,validate_scope,request_scope
 from app.agent.exports import remember as remember_report
 
-from agents.decorators import tool
+from agents.decorators import tool as register_tool
+from functools import wraps
+from inspect import signature
+
+
+def tool(fn):
+    """Apply the business calendar before analytics, scope storage and exports."""
+    spec=signature(fn)
+    pairs=[(a,b) for a,b in (('date_from','date_to'),('start','end'),
+           ('previous_start','previous_end'),('previous_from','previous_to'))
+           if a in spec.parameters and b in spec.parameters]
+    if not pairs:
+        return register_tool(fn)
+
+    @wraps(fn)
+    async def dated(*args,**kwargs):
+        from app.services import personal_followups as p
+        from app.services.control_insights import joint_month_end
+        bound=spec.bind(*args,**kwargs)
+        stamp=p.now()
+        for a,b in pairs:
+            if bound.arguments.get(a) and bound.arguments.get(b):
+                bound.arguments[b]=joint_month_end(bound.arguments[a],bound.arguments[b],stamp)
+        return await fn(*bound.args,**bound.kwargs)
+    return register_tool(dated)
 
 from app.db.database import health as db_health
 from app.services.analytics import analytics_service
@@ -229,11 +253,13 @@ async def personal_notifications(setting: str = 'status', value: str = '') -> st
 
 @tool
 async def create_followup_task(point_id: str, shift: str = '', metric: str = 'revenue_per_day',
-                               after_days: int = 7, threshold_percent: int = 0, rule_id: str = '', action_note: str = '') -> str:
+                               after_days: int = 7, threshold_percent: int = 0, rule_id: str = '', action_note: str = '',
+                               source:str='',extra:str='',start_tomorrow:bool=False) -> str:
     """Сохранить поручение проверить изменение через N дней. Только по явному поручению.
     point_id — найденный магазин, shift DAY/NIGHT/пусто. metric revenue_per_day,
     checks_per_day, average_check или attachment_rate (доля покупок с допродажей, %).
-    Для attachment_rate нужен rule_id из правил. action_note — фактически заявленное
+    Для attachment_rate задай source и extra через | либо готовый rule_id. При «с завтрашнего дня»
+    start_tomorrow=true. action_note — фактически заявленное
     пользователем действие, до 500 символов; сохраняется с текущим временем, не выдумывать.
     threshold_percent — минимальный относительный рост процентов, не процентные пункты.
     База — предыдущие N закрытых бизнес-дней, проверка — следующие N дней. Возвращает
@@ -241,13 +267,14 @@ async def create_followup_task(point_id: str, shift: str = '', metric: str = 're
     """
     from app.services.personal_followups import create_task
     return _dump(await create_task((request_scope.get() or {}).get('actor'),resolve_point(point_id),
-                                   shift,metric,after_days,threshold_percent,rule_id,action_note))
+                                   shift,metric,after_days,threshold_percent,rule_id,action_note,source,extra,start_tomorrow))
 
 
 @tool
 async def opportunity_rules(action: str = 'list', query: str = '', kind: str = 'crosssell',
                             name: str = '', base_ids: str = '', target_ids: str = '') -> str:
-    """Правила стабильных ID: list, search (поиск названия), save (только по явному
+    """Только фиксированные правила. Для «что покупают вместе» сразу growth_analysis joint.
+    Правила стабильных ID: list, search (поиск названия), save (только по явному
     подтверждению пользователя и в личном чате). kind crosssell/substitution.
     base_ids/target_ids — разделённые запятыми id:/uuid: из поиска, не угадывать.
     Повторное имя обновляет правило; без подтверждения не заменять. Это общие правила сети.
@@ -640,8 +667,14 @@ async def get_seller_shifts(
     Args:
         seller: Фамилия, имя или часть имени продавца.
         date_from: Начало YYYY-MM-DD; пусто = начало текущего месяца.
-        date_to: Конец YYYY-MM-DD; пусто = сегодня.
+        date_to: Конец YYYY-MM-DD; по умолчанию последний завершённый бизнес-день.
     """
+    if not date_from and not date_to:
+        from app.services import personal_followups as p
+        stamp=p.now()
+        date_from=str(p.local(stamp).date().replace(day=1))
+        date_to=str(p.closed(stamp))
+        if date_to<date_from:raise ValueError('В текущем месяце ещё нет завершённых бизнес-дней.')
     return _dump(await analytics_service.seller_shifts(seller, date_from, date_to))
 
 
@@ -768,6 +801,7 @@ async def get_advanced_report(kind: str, start: str, end: str, point_id: str = '
     customer_risk, assortment_gaps, basket_change. Последние два требуют previous_start/end.
 
     Даты YYYY-MM-DD. decomposition/substitution требуют previous_start/end, предшествующие текущему периоду.
+    Для «что покупают вместе с X» вызывай growth_analysis joint с source=X без правил.
     crosssell/substitution требуют настроенных правил стабильных ID; RULES_REQUIRED — не нулевые продажи.
     traffic NOT_CONNECTED до привязки счётчиков. loyalty только сохранённые бонусные ответы; неизвестное не ноль.
     Суммы уникальных продаж TotalPrice НЕ платёжная выручка. Доли 0..1, возвраты отдельно.
@@ -793,10 +827,12 @@ async def _control_uid():
 @tool
 async def management_workspace(action:str,kind:str='',name:str='',entry_id:str='',point_id:str='network',
                                seller_id:str='',metrics:str='',target:float=0,cadence:str='week',
-                               weekday:int=0,time:str='11:00',enabled:bool=True)->str:
+                               weekday:int=0,time:str='11:00',enabled:bool=True,source:str='',extra:str='')->str:
     """Личные записи. list, save (новая без entry_id, изменение по ID), delete по ID, run по ID.
     kind memory (текст в name), goal (одна метрика и дневная цель), report (название в name).
     metrics через запятую: revenue,checks,average,basket,cards,bags,returns,new,day,night,plan.
+    Для ежедневной цели допродаж kind=goal, metrics=attachment, target в процентах,
+    source и extra — товары или категории через |, например розлив и снеки|рыба.
     cadence day/week/month, weekday 0 Пн..6 Вс, время Екатеринбурга HH:MM. Для сети network.
     Изменения только по прямому запросу пользователя. Для редактирования сначала list."""
     from app.services import control, personal_followups as p
@@ -805,7 +841,8 @@ async def management_workspace(action:str,kind:str='',name:str='',entry_id:str='
     if action=='save':
         data=dict(kind=kind,name=name,id=entry_id,point=resolve_point(point_id) if kind!='memory' else '',
                   seller=seller_id,metrics=[x.strip() for x in metrics.split(',') if x.strip()],
-                  target=target,cadence=cadence,weekday=weekday,time=time,enabled=enabled)
+                  target=target,cadence=cadence,weekday=weekday,time=time,enabled=enabled,
+                  source=source,extra=extra)
     if action=='run':
         record=next((x for x in await control.manage(uid) if x['id']==entry_id and x['kind']!='memory'),None)
         if not record:raise ValueError('Уточните ID')
@@ -817,13 +854,69 @@ async def management_workspace(action:str,kind:str='',name:str='',entry_id:str='
 
 
 @tool
+async def director_analysis(view:str,date_from:str='',date_to:str='',point_id:str='network',
+                            product:str='',change:str='',weekday:int=-1,by:str='hour',rate:float=-1,
+                            target:float=0,average:float=0,key:str='',offset:int=0)->str:
+    """Личный чат. Даты YYYY-MM-DD. finance — эквайринг rate в процентах (-1 сохранённая ставка),
+    структура, предпочтения, прогноз наличных. passport — паспорт одного магазина. draft — розлив,
+    тара, смена сорта, product точное название прежнего сорта. retention — удержание и риск.
+    prices — цены товара product, change дата изменения. hours — часы, weekday 0 Пн..6 Вс или -1,
+    by hour/store/weekpart/weekday. risks — сигналы по чекам. targets — план месяца по date_to,
+    target рубли или 0 сохранённая цель, average — сценарий среднего чека в рублях. weekly — 7 дней.
+    promotion — анализ сохранённой акции по key, без дат. offset для следующей страницы."""
+    from app.services import board
+    uid=await _control_uid()
+    return _dump(await board.report(uid,view,date_from,date_to,resolve_point(point_id),product,change,
+                                    weekday,by,rate,target,average,key,offset))
+
+
+@tool
+async def strategy_record(op:str='list',kind:str='',name:str='',start:str='',end:str='',
+                          point_id:str='network',products:str='',value:float=0,key:str='')->str:
+    """Личные записи list/save/delete только по прямой просьбе. key ID для изменения/удаления.
+    kind event — событие, campaign — акция с датами и точными названиями или uuid: через |,
+    fee — ставка эквайринга в процентах, target — цель месяца в рублях. start обязателен при save,
+    end обязателен для акции, даты YYYY-MM-DD. Для ставки и цели передай value."""
+    from app.services import strategy
+    return _dump(await strategy.configure(await _control_uid(),op,kind,name,start,end,resolve_point(point_id),
+                                          products,value,key))
+
+
+@tool
+async def retail_analysis(view:str,date_from:str,date_to:str,point_id:str='network',group_by:str='total',
+                          seller_id:str='',shift:str='',product:str='',target:float=0,threshold:float=1000,
+                          offset:int=0,previous_from:str='',previous_to:str='')->str:
+    """Личная аналитика за бизнес-даты YYYY-MM-DD. payments — наличные и безналичные, смешанные,
+    возвраты и доли. Для payments group_by total/store/shift/day/seller/store_shift/day_store/day_store_shift,
+    фильтр shift DAY/NIGHT. seller_id для payments и team. offset продолжает страницы.
+    audit — комплексный аудит. team — эффективность продавцов. drivers — факторы выручки.
+    customers — траты и визиты клиентов, переходы, необязательный product для прекративших покупки.
+    products — падения, исчезнувшие товары, пробелы ассортимента точки. Для этих пяти видов
+    необязательная база previous_from/previous_to, иначе предыдущий период такой же длины.
+    baskets — пары, тройки, структура корзины, threshold порог в рублях.
+    forecast — прогноз месяца на закрытую date_to, target цель в рублях или product точное
+    название для количества. Данные без РЦ. Явно задавай сеть network или ID из list_stores."""
+    from app.services.retail_review import report
+    await _control_uid()
+    return _dump(await report(view,date_from,date_to,resolve_point(point_id),group_by,seller_id,
+                              shift,product,target,threshold,offset,previous_from,previous_to))
+
+
+@tool
 async def growth_analysis(view:str,date_from:str='',date_to:str='',point_id:str='network',
-                          buyer:str='',source:str='',extra:str='',conversion:float=10)->str:
+                          buyer:str='',source:str='',extra:str='',conversion:float=10,
+                          min_purchases:int=1,offset:int=0)->str:
     """Личный чат. diagnostics — версия, синхронизация, бонусы, список функций, даты необязательны.
-    joint — пары и допродажи; losses — сценарии потерь; customer — активность или профиль по ФИО/id:число.
+    joint — что покупают вместе с товаром, пары и допродажи без правил. source — название
+    товара в именительном падеже. often_with_base — рейтинг сопутствующих товаров по числу покупок.
+    Для рейтинга продавцов по допродажам, магазинов, смен, лучшего продавца и рекомендаций
+    вызывай joint без файла. min_purchases — минимум покупок основы у продавца включительно,
+    offset — смещение рейтинга. Для розлива со снеками или рыбой source=розлив, extra=снеки|рыба.
+    losses — сценарии потерь; customer — активность или профиль по ФИО/id:число.
     Даты YYYY-MM-DD. source и extra — фрагменты названий или категорий через |, по умолчанию розлив и снеки|рыба.
     conversion — гипотеза процента допродажи. Сценарии не складывать."""
     from app.services.control_insights import analyze
     await _control_uid()
-    return _dump(await analyze(view,date_from,date_to,resolve_point(point_id),buyer,source,extra,conversion))
+    return _dump(await analyze(view,date_from,date_to,resolve_point(point_id),buyer,source,extra,conversion,
+                               min_purchases,offset))
 

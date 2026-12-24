@@ -61,7 +61,9 @@ function render(s){
   edit();
 }
 let currentTab,offset=0;
-const pages={daily:'settings',people:'admin',jobs:'tasks',overview:'dashboard',routine:'schedule',bonusTab:'bonusPanel'};
+const boardButton=document.createElement('button');
+boardButton.id='boardTab';boardButton.textContent='Сводка и Excel';el('tabs').prepend(boardButton);
+const pages={daily:'settings',people:'admin',jobs:'tasks',overview:'dashboard',routine:'schedule',bonusTab:'bonusPanel',boardTab:'boardView'};
 function show(key){
   el('visual').hidden=el('workspace').hidden=true;
   for(const t of el('tabs').children)t.classList.remove('active');
@@ -100,6 +102,11 @@ function node(tag,text){
   const n=document.createElement(tag);n.textContent=text;return n;
 }
 function setupDesk(s){
+  checks('weeklyParts',s.weekly_sections||{},s.routines.sections||Object.keys(s.weekly_sections||{}));
+  choices('boardPoint','Сеть без РЦ');
+  checks('boardStores',Object.fromEntries(s.stores.map(x=>[x.id,x.name])),[]);
+  el('boardStart').value=s.day.slice(0,8)+'01';el('boardEnd').value=s.day;
+  el('boardKind').onchange();
   const view=el('view').value,point=el('location').value;
   el('view').replaceChildren(...Object.entries(s.views).map(([k,v])=>new Option(v,k)));
   el('view').value=view||'home';
@@ -114,7 +121,7 @@ function setupDesk(s){
       const time=id==='times',row=node('div',''),label=node('label',''),box=node('input',''),value=node('input','');
       row.className='setting';box.type='checkbox';box.checked=!!s.routines[id][key];
       label.append(box,time?name:name[0]);value.type=time?'time':'number';
-      if(!time){value.min=1;value.max=key==='empty'?30:key==='returns'?1000:100;}
+      if(!time){value.min=1;value.max=key==='empty'?30:key==='returns'?1000:key==='bonus_spike'?1000000:100;}
       else if(key==='evening')value.min='12:00';
       value.value=s.routines[id][key]??(time?(key==='evening'?'21:00':'10:00'):name[1]);
       value.required=true;value.disabled=!box.checked;box.onchange=()=>value.disabled=!box.checked;
@@ -127,6 +134,8 @@ el('schedule').onsubmit=e=>{
   e.preventDefault();const cfg={times:{},limits:{}};
   for(const id of Object.keys(cfg))for(const n of el(id).querySelectorAll('[name]'))
     cfg[id][n.name]=n.disabled?null:id==='times'?n.value:Number(n.value);
+  cfg.sections=selected('weeklyParts');
+  if(cfg.times.ceo&&!cfg.sections.length){el('status').textContent='Выберите разделы отчёта.';return;}
   if(cfg.times.watch&&!Object.values(cfg.limits).some(Boolean)){
     el('status').textContent='Выберите хотя бы один порог.';return;
   }
@@ -262,7 +271,10 @@ function fillRecord(r){
   el('recordSeller').value=r.seller||'';el('recordTime').value=r.time||'11:00';
   el('recordEnabled').checked=r.enabled??true;
   el('goalValue').required=goal;el('goalValue').value=r.target??'';
-  metrics('goalMetric');el('goalMetric').value=r.metrics?.[0]||'average';
+  metrics('goalMetric');el('goalMetric').add(new Option('Доля допродаж, %','attachment'));
+  el('goalMetric').value=r.metrics?.[0]||'average';
+  el('addonBase').value=r.source||'розлив';el('addonExtra').value=r.extra||'снеки|рыба';
+  el('goalMetric').onchange();
   checks('customMetrics',entries.metrics,r.metrics||['revenue','checks','average']);
   el('frequency').value=r.cadence||'week';
   el('weekDay').replaceChildren(...['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((x,i)=>new Option(x,i)));
@@ -270,12 +282,18 @@ function fillRecord(r){
   el('master').textContent=state.prefs.enabled?'Личная доставка включена':'Для доставки включите все уведомления в утреннем отчёте.';
   el('dropRecord').hidden=!recordId;
 }
+el('goalMetric').onchange=()=>{
+  const active=currentTab==='goal'&&el('goalMetric').value==='attachment';
+  el('addonFields').hidden=!active;
+  el('addonBase').required=el('addonExtra').required=active;
+};
 el('frequency').onchange=()=>el('weekRow').hidden=el('frequency').value!=='week';
 el('createRecord').onclick=()=>{fillRecord({});el('recordName').focus();};
 function recordData(){
   const data={id:recordId,kind:currentTab,name:el('recordName').value.trim(),enabled:el('recordEnabled').checked};
   if(currentTab==='memory')return data;
   return {...data,point:el('recordPoint').value,seller:el('recordSeller').value,time:el('recordTime').value,
+    ...(!el('addonFields').hidden?{source:el('addonBase').value.trim(),extra:el('addonExtra').value.trim()}:{}),
     weekday:Number(el('weekDay').value),cadence:el('frequency').value,target:Number(el('goalValue').value),
     metrics:currentTab==='goal'?[el('goalMetric').value]:selected('customMetrics')};
 }
@@ -341,3 +359,60 @@ function drawGraph(){
 el('cursor').oninput=el('gMetric').onchange=drawGraph;
 window.addEventListener('resize',drawGraph);
 
+
+let boardPayload;
+function clearBoard(){
+  boardPayload=null;el('boardExport').hidden=true;el('boardResults').replaceChildren();
+}
+el('boardForm').oninput=clearBoard;
+el('boardKind').onchange=()=>{
+  const kind=el('boardKind').value;
+  el('boardFilter').hidden=kind!=='network';el('boardShop').hidden=kind==='network';
+  el('boardAim').hidden=kind!=='targets';el('boardStart').disabled=kind==='targets';
+  clearBoard();
+};
+function boardTable(block){
+  const panel=node('section',''),wrap=node('div',''),table=node('table','');
+  panel.append(node('h2',block.title));wrap.className='scroll';
+  const headers=node('tr','');
+  for(const h of block.headers)headers.append(node('th',h));
+  table.append(headers);
+  for(const row of block.rows){
+    const tr=node('tr','');
+    row.forEach((v,i)=>{
+      const td=node('td',v==null?'—':typeof v==='number'?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):v);
+      if(block.headers[i].endsWith('%')&&v!=null){
+        const bar=node('div','');bar.className='meter';bar.style.width=Math.max(0,Math.min(100,Number(v)))+'%';td.append(bar);
+      }
+      tr.append(td);
+    });
+    table.append(tr);
+  }
+  if(block.count>block.rows.length)panel.append(node('p','Первые 100 из '+block.count+' · все строки в Excel'));
+  if(block.rows.length){wrap.append(table);panel.append(wrap);}
+  else panel.append(node('p','Нет записей'));
+  el('boardResults').append(panel);
+}
+el('boardForm').onsubmit=e=>{
+  e.preventDefault();
+  run(async()=>{
+    clearBoard();
+    const view=el('boardKind').value,end=el('boardEnd').value;
+    const payload={view,end,start:view==='targets'?end.slice(0,8)+'01':el('boardStart').value,
+      selected:view==='network'?selected('boardStores'):[],point:view==='network'?'':el('boardPoint').value,
+      target:view==='targets'?Number(el('boardTarget').value):0};
+    const data=await api('board',payload);
+    el('boardResults').append(node('h2',data.title));
+    for(const block of data.tables)boardTable(block);
+    boardPayload=payload;el('boardExport').hidden=false;
+  });
+};
+el('boardExport').onclick=()=>run(async()=>{
+  if(!boardPayload||!tg?.initData)throw Error('Сначала откройте отчёт.');
+  const payload=boardPayload;
+  const res=await fetch('/miniapp/api/xlsx',{method:'POST',headers:{Authorization:'tma '+tg.initData,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  if(!res.ok)throw Error('Не удалось подготовить Excel.');
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(await res.blob());link.download='prichal-'+payload.view+'-'+payload.end+'.xlsx';
+  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+});

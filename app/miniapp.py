@@ -32,7 +32,7 @@ class Form(BaseModel):
     morning:bool
     time:str=Field(pattern='^([01][0-9]|2[0-3]):[0-5][0-9]$')
     point:str=Field(pattern='^[0-9]{0,16}$')
-    blocks:list[str]=Field(max_length=8)
+    blocks:list[str]=Field(max_length=9)
     threshold:int=Field(ge=1,le=100)
     week:bool
     month_day:bool
@@ -44,25 +44,31 @@ class Schedule(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     times:dict[str,str|None]
     limits:dict[str,int|None]
+    sections:list[str]|None=None
 
     def checked(self):
         import re
+        from app.services.board import SECTIONS
+        self.times.setdefault('ceo',None)
+        if self.sections is not None and (set(self.sections)-SECTIONS.keys() or (self.times['ceo'] and not self.sections)):
+            raise ValueError
+        for name in ('bonus_spike','snacks','seller_drop'):self.limits.setdefault(name,None)
         if self.times.keys()!=routines.REPORTS.keys() or self.limits.keys()!=routines.RULES.keys():
             raise ValueError
         for key,t in self.times.items():
             if t is not None and (not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',t)
                                   or (key=='evening' and t<'12:00')):raise ValueError
         for k,v in self.limits.items():
-            if v is not None and not 1<=v<={'empty':30,'returns':1000}.get(k,100):raise ValueError
+            if v is not None and not 1<=v<={'empty':30,'returns':1000,'bonus_spike':1000000}.get(k,100):raise ValueError
         if self.times['watch'] and not any(self.limits.values()):raise ValueError
-        return self.model_dump()
+        return self.model_dump(exclude_none=True)
 
 
 class Grant(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     uid:str=Field(pattern='^[1-9][0-9]{0,15}$')
     role:str
-    rights:list[str]=Field(max_length=8)
+    rights:list[str]=Field(max_length=9)
 
 
 @router.get('')
@@ -95,6 +101,24 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
     try:
         with acl.member(uid):
             full=policy['role'] in ('owner','full')
+            if action in ('board','xlsx'):
+                if not full:raise PermissionError
+                from app.services import board
+                import asyncio
+                from fastapi.encoders import jsonable_encoder
+                target=float(str(payload.get('target',0)))
+                if not 0<=target<=1e12:raise ValueError
+                doc=await board.tables(uid,*(str(payload.get(k,'')) for k in ('view','start','end','point','product')),
+                                       payload.get('selected',[]),target)
+                if action=='xlsx':
+                    from fastapi.responses import Response
+                    content=await asyncio.to_thread(board.workbook,doc)
+                    return Response(content,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                                    headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename=prichal.xlsx'})
+                for block in doc['tables']:
+                    block['count']=len(block['rows'])
+                    block['rows']=block['rows'][:100]
+                return JSONResponse(jsonable_encoder(doc),headers={'Cache-Control':'no-store'})
             if action in ('control','charts','sample'):
                 if not full:raise PermissionError
                 from app.services import control
@@ -153,7 +177,9 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
             owner=policy['role']=='owner'
             extras={}
             if full:
+                from app.services.board import SECTIONS
                 extras=dict(views=desk.VIEWS,day=str(p.closed(p.now())),today=str(p.local(p.now()).date()),
+                            weekly_sections=SECTIONS,
                             reports=routines.REPORTS,rules=routines.RULES,
                             routines=await p.edit(uid,lambda s:s.get('routines') or routines.defaults()))
             return JSONResponse(dict(policy=policy,prefs=prefs,stores=locations,blocks=acl.BLOCKS,

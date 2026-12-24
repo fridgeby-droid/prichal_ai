@@ -960,6 +960,12 @@ class PayrollService:
             )[1],
         )
 
+        from app.services import personal_followups as calendar
+        stamp=calendar.now()
+        if month_start==calendar.local(stamp).date().replace(day=1):
+            month_end=calendar.closed(stamp)
+            if month_end<month_start:
+                raise ValueError('В текущем месяце ещё нет завершённых бизнес-дней.')
         current = month_start
         daily_rows: list[dict] = []
 
@@ -1094,6 +1100,8 @@ class PayrollService:
 
         return {
             "month": month_start.strftime("%Y-%m"),
+            "date_from": str(month_start),
+            "date_to": str(month_end),
             "role": "SELLER",
             "rows": result,
             "ok": all(

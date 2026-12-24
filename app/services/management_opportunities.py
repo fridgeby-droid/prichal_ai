@@ -40,8 +40,40 @@ async def report(kind,start,end,point_id='',previous_start='',previous_end=''):
 async def attachment_metrics(first,last,point,shift,rule):
     from app.services.personal_followups import metrics
     coverage=await metrics(first,last,point,shift)
+    if rule.get('source'):
+        from app.services.control_insights import joint
+        data=await joint(first,last,int(point),rule['source'],rule['extra'],10,shift=shift)
+        return {**coverage,'attachment_rate':str(data['rate']) if data['eligible'] else None,
+                'eligible_purchases':data['eligible'],'joint_purchases':data['both'],'rate_unit':'percent'}
     data=await a.report('crosssell',str(first),str(last),point_id=point,export_all=True,rules_config={'crosssell':[rule]})
     rows=[r for r in data['rows'] if r.get('dimension')=='seller_shift_weekday' and (not shift or r['shift']==shift)]
     eligible=sum(r['eligible_purchases'] for r in rows);both=sum(r['joint_purchases'] for r in rows)
     return {**coverage,'attachment_rate':str(D(both)*100/eligible) if eligible else None,
             'eligible_purchases':eligible,'joint_purchases':both,'rate_unit':'percent'}
+
+async def comparison_group(job):
+    """Same other stores with observed days in both periods, equal store weights."""
+    from datetime import date
+    from app.services import personal_followups as p,control_insights as ci
+    from app.db.database import pool
+    metric=job['metric']
+    rule=job.get('rule_snapshot') or {}
+    if metric=='attachment_rate' and not rule.get('source'):return None
+    periods=[]
+    for prefix in ('baseline','date'):
+        a,b=[date.fromisoformat(job[prefix+'_'+suffix]) for suffix in ('from','to')]
+        async with pool().acquire() as conn:
+            rows=await conn.fetch(p.periods.PAYMENTS_SQL,a,b,None)
+        values={}
+        if metric=='attachment_rate':
+            joint=await ci.joint(a,b,None,rule['source'],rule['extra'],10,shift=job['shift'])
+            rates={int(r['point_id']):r['rate'] for r in joint['stores']}
+        for pid in {r['point_id'] for r in rows} - {int(job['point_id'])}:
+            data=p.aggregate([r for r in rows if r['point_id']==pid],a,b,job['shift'])
+            val=rates.get(pid) if metric=='attachment_rate' else data[metric]
+            if data['all_days_observed'] and val is not None:values[pid]=D(str(val))
+        periods.append(values)
+    ids=periods[0].keys() & periods[1].keys()
+    if not ids:return None
+    x,y=[sum(v[k] for k in ids)/len(ids) for v in periods]
+    return dict(stores=len(ids),before=str(x),after=str(y))

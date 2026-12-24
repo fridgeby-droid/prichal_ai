@@ -114,13 +114,19 @@ async def baseline_when_ready(first,last,point,shift,metric,rule=None):
         return None
 
 
-async def create_task(actor,point_id,shift='',metric='revenue_per_day',after_days=7,threshold_percent=0,rule_id='',action_note=''):
+async def create_task(actor,point_id,shift='',metric='revenue_per_day',after_days=7,threshold_percent=0,rule_id='',action_note='',
+                      source='',extra='',start_tomorrow=False):
     user_id=require_actor(actor)
     if shift not in ('','DAY','NIGHT') or metric not in METRICS: raise ValueError('Неподдерживаемая смена или показатель')
     if not 1<=after_days<=90 or not 0<=threshold_percent<=1000: raise ValueError('Срок 1–90 дней; порог 0–1000%.')
     if len(action_note)>500: raise ValueError('Описание действия — до 500 символов.')
     rule=None
-    if metric=='attachment_rate':
+    if source or extra:
+        if rule_id or metric!='attachment_rate':raise ValueError('Укажите основу и дополнение для доли допродаж без rule_id')
+        from app.services.control import Entry
+        Entry(kind='goal',metrics=['attachment'],name='Проверка',source=source,extra=extra,target=1)
+        rule={'source':source,'extra':extra}
+    elif metric=='attachment_rate':
         from app.services.opportunity_rules import load
         rule=next((r for r in (await load()).get('crosssell',[]) if r['id']==rule_id),None)
         if not rule: raise ValueError('Сначала выберите настроенное правило допродаж.')
@@ -130,9 +136,12 @@ async def create_task(actor,point_id,shift='',metric='revenue_per_day',after_day
     name=next(s['name'] for s in stores['stores'] if s['point_id']==point_id)
     stamp=now();base_end=closed(stamp);base_start=base_end-timedelta(days=after_days-1)
     first=base_end+timedelta(days=1);last=base_end+timedelta(days=after_days)
+    if start_tomorrow:
+        first=local(stamp).date()+timedelta(days=1)
+        last=first+timedelta(days=after_days-1)
     base=await baseline_when_ready(base_start,base_end,point_id,shift,metric,**({'rule':rule} if rule else {}))
     due=max(stamp+timedelta(days=after_days),datetime.combine(last+timedelta(days=1),datetime.min.time(),ZoneInfo(get_settings().business_tz))+timedelta(hours=get_settings().business_day_start_hour,minutes=30))
-    fingerprint=hashlib.sha256(json.dumps([actor.get('message_id'),point_id,shift,metric,after_days,threshold_percent,rule_id,action_note],ensure_ascii=False).encode()).hexdigest()
+    fingerprint=hashlib.sha256(json.dumps([actor.get('message_id'),point_id,shift,metric,after_days,threshold_percent,rule_id,action_note,source,extra,start_tomorrow],ensure_ascii=False).encode()).hexdigest()
     def add(state):
         for task in state['tasks'].values():
             if task.get('request_fingerprint')==fingerprint:
@@ -252,7 +261,18 @@ async def evaluate(job):
           f"Проверка {first}–{last}: {fmt(result['current'])}\n"
           f"Изменение: {fmt(result['delta'])} · {fmt(result['percent'])}%\n{result['conclusion']}")
     if job['metric']=='attachment_rate': text+='\nАбсолютное изменение доли — процентные пункты; процент роста — относительно базы.'
-    if job.get('action_note'): text+='\nДействие: '+job['action_note']+'\nСравнение до/после не доказывает эффект действия.'
+    if job.get('action_note'):
+        text+='\nДействие: '+job['action_note']+'\nСравнение до/после не доказывает эффект действия.'
+        try:
+            from app.services.management_opportunities import comparison_group
+            peers=await asyncio.wait_for(comparison_group(job),45)
+            if peers:
+                result['comparison']=peers
+                text+=f"\nДругие точки ({peers['stores']}) · {fmt(peers['before'])} → {fmt(peers['after'])}"
+            else:text+='\nНет сопоставимых точек'
+        except Exception:
+            logger.exception('Peer comparison unavailable')
+            text+='\nСравнение с другими точками недоступно'
     if (last-first).days+1 not in (7,14,21,28,35,42,49,56,63,70,77,84): text+='\nСостав дней недели в периодах различается.'
     return text,result
 

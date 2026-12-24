@@ -30,11 +30,34 @@ input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{w
 #chartValue{font-weight:650;white-space:pre-line}#chartRank div{margin:12px 0}
 #chartRank i{display:block;height:6px;border-radius:4px;background:#1a8375;margin-top:5px}
 #records button{text-align:left;overflow-wrap:anywhere}textarea{width:100%;border:1px solid #d5e0dc;border-radius:10px;padding:10px;font:inherit}
+#boardView section{min-width:0;overflow:hidden}
+#boardResults .scroll{overflow:auto;max-height:430px}
+#boardResults table{border-collapse:separate;border-spacing:0;white-space:nowrap;font-size:14px;width:100%;font-variant-numeric:tabular-nums}
+#boardResults td,#boardResults th{padding:10px 9px;border-bottom:1px solid #e6efec;text-align:right}
+#boardResults th{position:sticky;top:0;background:#e6f4f0;color:#12594f}
+#boardResults td:first-child,#boardResults th:first-child{text-align:left;white-space:normal;min-width:106px;max-width:180px;overflow-wrap:anywhere}
+#boardResults .meter{height:6px;border-radius:4px;background:#159572;margin:5px 0 0 auto}
+#boardResults h2{overflow-wrap:anywhere}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js"></script><script defer src="/miniapp/ui.js"></script></head>
 <body><main><header><small>ПРИЧАЛ AI</small><h1 id="heading">Личные настройки</h1><p id="role">Проверяем доступ…</p></header>
 <div id="status" role="status">Загрузка…</div>
 <nav id="tabs" hidden><button id="overview">Аналитика</button><button id="jobs">Поручения</button><button id="routine">Рассылки</button><button class="active" id="daily">Утренний отчёт</button><button id="bonusTab">Бонусы</button><button id="people">Доступ</button></nav>
+<div id="boardView" hidden>
+<section><form id="boardForm">
+<label>Отчёт<select id="boardKind">
+<option value="network">Сравнение магазинов</option><option value="team">Продавцы</option>
+<option value="finance">Структура оплат</option><option value="retention">Удержание клиентов</option>
+<option value="risks">Центр отклонений</option><option value="draft">Розлив и тара</option>
+<option value="hours">Часы работы</option><option value="targets">Цель месяца</option>
+</select></label>
+<div class="dates"><label>С<input type="date" required id="boardStart"></label><label>По<input type="date" required id="boardEnd"></label></div>
+<label id="boardShop">Магазин<select id="boardPoint"></select></label>
+<details id="boardFilter"><summary>Выбрать магазины</summary><p>Пустой список включает всю сеть.</p><div id="boardStores"></div></details>
+<label id="boardAim" hidden>Цель на месяц, ₽<input type="number" step="0.01" min="0" id="boardTarget" placeholder="Из сохранённых целей"></label>
+<button>Показать</button></form>
+<button class="alt" hidden id="boardExport">Скачать Excel</button></section>
+<div id="boardResults"></div></div>
 <div id="visual" hidden>
 <section><h2>Показатели по дням</h2>
 <form id="graphForm">
@@ -52,6 +75,10 @@ input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{w
 <div id="params">
 <label>Магазин<select id="recordPoint"></select></label><label>ID продавца, если нужен<input id="recordSeller" inputmode="numeric" pattern="[0-9]{0,18}"></label>
 <div id="goalFields"><label>Показатель<select id="goalMetric"></select></label>
+<div id="addonFields" hidden>
+<label>Основной товар или категория<input id="addonBase" maxlength="120" placeholder="розлив"></label>
+<label>Дополнения<input id="addonExtra" maxlength="120" placeholder="снеки|рыба"></label>
+<p>Разделяйте варианты знаком |. Цель в процентах от покупок основного товара.</p></div>
 <label>Цель на день<input type="number" step="any" min="0" id="goalValue"></label><p>Для возвратов цель задаёт верхнюю границу. Остальные цели задают минимум.</p></div>
 <div id="customFields"><h2>Показатели</h2><div id="customMetrics"></div>
 <label>Частота<select id="frequency"><option value="day">За вчера</option><option value="week">За 7 дней</option><option value="month">За прошлый месяц, 1-го числа</option></select></label>
@@ -85,6 +112,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{w
 <form id="schedule" hidden>
 <section><h2>Личные рассылки</h2><p id="scope"></p><p>Время Екатеринбурга. Недельные итоги приходят в понедельник, месячные — первого числа. Вечерняя сводка доступна с 12:00.</p>
 <div id="times"></div></section>
+<section><h2>Разделы директорского отчёта</h2><p>За предыдущую неделю, по понедельникам. Включите доставку выше.</p><div id="weeklyParts"></div></section>
 <section><h2>Отклонения за день</h2><p>Сравнение с тем же днём прошлой недели. Включите рассылку отклонений и выберите пороги.</p><div id="limits"></div></section>
 <button>Сохранить расписание</button></form>
 <form id="settings" hidden>

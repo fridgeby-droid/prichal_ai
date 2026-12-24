@@ -29,12 +29,23 @@ class Entry(BaseModel):
     weekday:int=Field(default=0,ge=0,le=6)
     time:str=Field(default='11:00',pattern='^([01][0-9]|2[0-3]):[0-5][0-9]$')
     enabled:bool=True
+    source:str=Field(default='',max_length=120)
+    extra:str=Field(default='',max_length=120)
 
     @model_validator(mode='after')
     def check(self):
         if self.kind not in ('memory','goal','report') or not self.name.strip():raise ValueError('Укажите название')
         if self.kind=='memory':return self
         if len(self.name)>70 or self.cadence not in ('day','week','month'):raise ValueError('Проверьте период и название')
+        if self.kind=='goal' and self.metrics==['attachment']:
+            if self.seller and not int(self.seller):raise ValueError('Проверьте ID продавца')
+            if not 0<self.target<=100:raise ValueError('Цель допродаж от 0 до 100%, больше нуля')
+            for value in (self.source,self.extra):
+                if not all(part.strip() for part in value.split('|')):raise ValueError('Укажите основу и дополнение')
+            if {s.strip().casefold() for s in self.source.split('|')} & {s.strip().casefold() for s in self.extra.split('|')}:
+                raise ValueError('Основной товар и дополнение должны различаться')
+            self.cadence='day'
+            return self
         if not self.metrics or set(self.metrics)-METRICS.keys() or len(set(self.metrics))!=len(self.metrics):raise ValueError('Выберите показатели')
         if self.seller and ('plan' in self.metrics or not int(self.seller)):raise ValueError('План задан по магазину')
         if self.kind=='goal':
@@ -56,7 +67,7 @@ def update(state,action,entry=None,key=''):
         else:
             for old in items.values():
                 if old['kind']==entry.kind and old['name']==entry.name:
-                    if old==dict(entry.model_dump(),id=old['id']):return list(items.values())
+                    if Entry.model_validate(old).model_dump()==dict(entry.model_dump(),id=old['id']):return list(items.values())
                     raise ValueError('С таким названием уже есть запись. Укажите её ID.')
             if len(items)>=40:raise ValueError('Не более 40 записей')
         key=entry.id or uuid4().hex[:12]
@@ -163,7 +174,18 @@ def render(entry,data,names):
 
 async def custom(entry,a,b):
     names={r['point_id']:r['name'] for r in (await periods.stores())['stores']}
-    data=await series(a,b,entry['point'],entry['seller'],'all' if entry['kind']=='goal' else 'store')
     scope=names.get(entry['point'],'Сеть')+(' · ID '+entry['seller'] if entry['seller'] else '')
+    if entry['kind']=='goal' and entry['metrics']==['attachment']:
+        from app.services.control_insights import joint
+        pid=await periods.point_filter(entry['point'])
+        result=await joint(a,b,pid,entry['source'],entry['extra'],10,seller_id=int(entry['seller']) if entry['seller'] else None)
+        n,hits=result['eligible'],result['both']
+        target=D(str(entry['target']))
+        status='Нет покупок основы' if not n else '✅ Цель достигнута' if hits*100>=target*n else '⚠️ Ниже цели'
+        return (f"{scope} · {a:%d.%m.%Y} — {b:%d.%m.%Y}\n{entry['name']}\n"
+                f"{entry['source']} → {entry['extra']}\n"
+                f"С дополнением {hits} из {n} · "+(number(result['rate'])+'%' if n else 'н/д')+
+                f" · цель {number(target)}%\n{status}")
+    data=await series(a,b,entry['point'],entry['seller'],'all' if entry['kind']=='goal' else 'store')
     return f'{scope} · {a:%d.%m.%Y} — {b:%d.%m.%Y}\n'+render(entry,data,names)
 
