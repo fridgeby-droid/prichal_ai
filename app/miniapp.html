@@ -44,8 +44,11 @@ input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{w
 <div id="status" role="status">Загрузка…</div>
 <nav id="tabs" hidden><button id="overview">Аналитика</button><button id="jobs">Поручения</button><button id="routine">Рассылки</button><button class="active" id="daily">Утренний отчёт</button><button id="bonusTab">Бонусы</button><button id="people">Доступ</button></nav>
 <div id="boardView" hidden>
+<section><label class="row"><input type="checkbox" id="autoTasks"> Разрешить AI назначать повторные проверки при снижении показателей без отдельной просьбы</label></section>
+<section id="diagPanel" hidden><button id="diagOpen" type="button">Диагностика и расходы AI</button><div id="diagData"></div></section>
 <section><form id="boardForm">
 <label>Отчёт<select id="boardKind">
+<option value="book">Книга по месяцам и точкам</option>
 <option value="network">Сравнение магазинов</option><option value="team">Продавцы</option>
 <option value="finance">Структура оплат</option><option value="retention">Удержание клиентов</option>
 <option value="risks">Центр отклонений</option><option value="draft">Розлив и тара</option>

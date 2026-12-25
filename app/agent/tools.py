@@ -13,19 +13,36 @@ def tool(fn):
     pairs=[(a,b) for a,b in (('date_from','date_to'),('start','end'),
            ('previous_start','previous_end'),('previous_from','previous_to'))
            if a in spec.parameters and b in spec.parameters]
-    if not pairs:
-        return register_tool(fn)
+
 
     @wraps(fn)
     async def dated(*args,**kwargs):
         from app.services import personal_followups as p
         from app.services.control_insights import joint_month_end
         bound=spec.bind(*args,**kwargs)
-        stamp=p.now()
+        from app.agent import guard
+        state=request_scope.get()
+        if state is not None:
+            if fn.__name__=='create_followup_task' and (not state.get('allow_task') or state.get('automatic') and state.get('created_task')):
+                return _dump(dict(status='NOT_CREATED',reason='Нужна явная просьба поставить задачу в текущем сообщении'))
+            if pairs:guard.bind(state,bound,fn.__name__)
+        stamp=p.now() if pairs else None
         for a,b in pairs:
             if bound.arguments.get(a) and bound.arguments.get(b):
                 bound.arguments[b]=joint_month_end(bound.arguments[a],bound.arguments[b],stamp)
-        return await fn(*bound.args,**bound.kwargs)
+        try:
+            output=await fn(*bound.args,**bound.kwargs)
+            if state is not None:
+                state.setdefault('calls',[]).append(fn.__name__)
+                if fn.__name__ in ('create_followup_task','manage_followup_tasks') and isinstance(output,str):
+                    task=json.loads(output)
+                    if isinstance(task,dict) and task.get('id') and (fn.__name__=='create_followup_task' or bound.arguments.get('action')=='repeat'):
+                        state['created_task']=task['id']
+                if pairs:guard.record(state,bound,fn.__name__,output)
+            return output
+        except Exception as exc:
+            if state is not None:state.setdefault('calls',[]).append(fn.__name__+':'+type(exc).__name__)
+            raise
     return register_tool(dated)
 
 from app.db.database import health as db_health
@@ -320,11 +337,23 @@ async def get_inventory_report(kind: str, start: str, end: str, point_id: str = 
 
 @tool
 async def manage_followup_tasks(action: str = 'list', task_id: str = '') -> str:
-    """Свои поручения и результаты. action list/pause/resume/cancel; для изменений task_id.
+    """Свои поручения и результаты. action list/pause/resume/cancel/repeat (новое наблюдение на такой же срок); для изменений task_id.
     Изменять только по просьбе пользователя. Никогда не менять задачу другого пользователя.
     """
     from app.services.personal_followups import tasks
-    return _dump(await tasks((request_scope.get() or {}).get('actor'),action,task_id))
+    state=request_scope.get() or {}
+    if action=='repeat':
+        if not state.get('allow_task'):raise ValueError('Нужна просьба о повторной проверке')
+        from app.services.personal_followups import create_task
+        old=next((x for x in await tasks(state['actor']) if x['id']==task_id),None)
+        if not old:raise ValueError('Поручение не найдено')
+        from datetime import date
+        days=(date.fromisoformat(old['date_to'])-date.fromisoformat(old['date_from'])).days+1
+        rule=old.get('rule_snapshot') or {}
+        return _dump(await create_task(state['actor'],old['point_id'],old['shift'],old['metric'],days,
+            old['threshold_percent'],rule_id=rule.get('id',''),source='' if rule.get('id') else rule.get('source',''),
+            extra='' if rule.get('id') else rule.get('extra','')))
+    return _dump(await tasks(state.get('actor'),action,task_id))
 
 
 @tool
@@ -671,7 +700,13 @@ async def get_seller_shifts(
     """
     if not date_from and not date_to:
         from app.services import personal_followups as p
-        stamp=p.now()
+        from app.agent import guard
+        state=request_scope.get()
+        if state is not None:
+            if fn.__name__=='create_followup_task' and (not state.get('allow_task') or state.get('automatic') and state.get('created_task')):
+                return _dump(dict(status='NOT_CREATED',reason='Нужна явная просьба поставить задачу в текущем сообщении'))
+            if pairs:guard.bind(state,bound,fn.__name__)
+        stamp=p.now() if pairs else None
         date_from=str(p.local(stamp).date().replace(day=1))
         date_to=str(p.closed(stamp))
         if date_to<date_from:raise ValueError('В текущем месяце ещё нет завершённых бизнес-дней.')
@@ -919,4 +954,45 @@ async def growth_analysis(view:str,date_from:str='',date_to:str='',point_id:str=
     await _control_uid()
     return _dump(await analyze(view,date_from,date_to,resolve_point(point_id),buyer,source,extra,conversion,
                                min_purchases,offset))
+
+
+@tool
+async def business_analysis(view:str,date_from:str,date_to:str,point_id:str='',previous_from:str='',previous_to:str='',
+                            observe_to:str='',minimum:int=0,min_checks:int=100,min_shifts:int=5,
+                            weights:str='25,25,20,15,15',shift:str='',offset:int=0)->str:
+    """Личный чат. point_id обязателен (ID или network), даты YYYY-MM-DD. Текущий период date_from..date_to,
+    база previous_from..previous_to (для полного месяца по умолчанию прошлый месяц).
+    factors — разложение выручки на дни, чеки в день, средний чек. team — рейтинг учёток по сменам,
+    веса средний чек, закуски, выручка за смену, строки, карты. Только factors/team принимают shift DAY/NIGHT.
+    cohort — удержание новых за период, observe_to конец наблюдения. action — буквы против остальных,
+    до и после первой буквы, observe_to. bonus — группы списания и накопления, возврат за неделю.
+    migration — уход с точки и покупки в сети, постоянные и корзины, minimum дней для постоянных.
+    vip — date_from..date_to период отсутствия, previous_from..previous_to период расходов.
+    value — ABC клиентов и накопленные расходы LTV. habits — корзина новых и постоянных. abc — ABC XYZ. assortment — исчезнувшие товары minimum дней в базе.
+    switches — смены сортов между базой и текущим периодом. potential — совместный потенциал всей сети.
+    risks — контроль отдельных чеков, скидок, карт и возвратов. forecast — даты обучения до конца месяца,
+    прогноз следующего месяца, observe_to последняя дата факта. book — многолистовой Excel по точкам и месяцам.
+    offset следующая страница по next_offset. До 92 дней на период."""
+    import asyncio
+    from app.services import insights,board
+    await _control_uid()
+    point=resolve_point(point_id)
+    doc=await insights.report(view,date_from,date_to,point,previous_from,previous_to,observe_to,minimum,
+                              min_checks,min_shifts,weights,shift,offset)
+    if view!='book':return _dump(validate_scope(doc,point))
+    if not doc.get('tables'):raise ValueError('Нет данных для книги')
+    files=request_scope.get()['attachments']
+    if len(files)>=3:raise ValueError('Лимит файлов')
+    content=await asyncio.to_thread(board.workbook,doc)
+    if len(content)>45*1024*1024:raise ValueError('Сузьте период')
+    name=f'prichal-{date_from}-{date_to}.xlsx'
+    files.append(dict(filename=name,content=content))
+    return _dump(dict(status='FILE_READY',title=doc['title'],sheets={t['title']:len(t['rows']) for t in doc['tables']}))
+
+
+@tool
+async def decimal_calculator(expression:str)->str:
+    """Для арифметики перед ответом. Выражение из чисел, скобок, + - * /, например (150-100)/100*100."""
+    from app.agent.guard import compute
+    return _dump(dict(value=compute(expression)))
 

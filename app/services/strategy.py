@@ -133,7 +133,7 @@ async def plan(uid,b,pid,target,average):
 async def finance(uid,a,b,pid,rate):
     settings=await records(uid)
     days=defaultdict(Counter);stores=defaultdict(Counter);clients=defaultdict(Counter)
-    charges=D(0);unpriced=D(0);bad=0;mix=tenders.Breakdown('total')
+    charges=D(0);unpriced=D(0);bad=0;mix=tenders.Breakdown('store')
     async with pool().acquire() as conn,conn.transaction(readonly=True):
         async for r in conn.cursor(tenders.SQL,a-55*DAY,b,pid,None,'',prefetch=1000):
             day=r['business_date'];parts=tenders.parts(r)
@@ -165,7 +165,7 @@ async def finance(uid,a,b,pid,rate):
                   'наличные' if v['cash']>v['bank'] else 'банк' if v['bank']>v['cash'] else 'поровну'
                   for v in clients.values() if len(v['dates'])>=3)
     estimate=wf.project({d:r['cash'] for d,r in days.items() if not r['unknown']},b,b+7*DAY)
-    return dict(payments=mix.report()['total'],days=trends,months=[row(k,v) for k,v in months.items()],
+    return dict(payment_details=mix.report()['groups'],payments=mix.report()['total'],days=trends,months=[row(k,v) for k,v in months.items()],
                 stores=[row(k,v) for k,v in stores.items()],regular_preferences=prefs,
                 fee_estimate=round(charges,2) if not unpriced and not bad and trends else None,
                 bank_without_rate=unpriced,known_fee_part=round(charges,2),next_7_days_cash=round(estimate,2) if estimate is not None and trends else None,

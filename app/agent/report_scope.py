@@ -10,6 +10,7 @@ def remember_store(result,query):
     if state is not None and query.strip():
         state['point_id']=str(rows[0]['point_id']) if len(rows)==1 else None
         state['ambiguous']=len(rows)!=1
+        state['resolved_here']=True
 
 
 def resolve_point(value):

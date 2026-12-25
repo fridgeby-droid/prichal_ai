@@ -202,13 +202,14 @@ async def report(view,start,end,point_id='',seller_id='',offset=0):
     point=await periods.point_filter(point_id)
     sid=int(seller_id) if seller_id else None
     if seller_id and (view!='sellers' or not 0<sid<2**63):raise ValueError('Проверьте ID учётки')
-    prior=first-(last-first+DAY)
+    from app.services.analysis_calendar import baseline
+    prior,prior_end=baseline(first,last,follow.closed(follow.now()))
     names={int(r['point_id']):r['name'] for r in (await periods.stores())['stores']}
     title=f"{VIEWS[view]} · {names.get(point,'Сеть без РЦ')}\n{first:%d.%m.%Y} — {last:%d.%m.%Y}"
     more=False
     def result(parts):
         return dict(view=view,point_id=point_id or None,date_from=start,date_to=end,
-                    base_from=str(prior),base_to=str(first-DAY),source_complete=False,has_more=more,
+                    base_from=str(prior),base_to=str(prior_end),source_complete=False,has_more=more,
                     title=title,sections=parts)
     if view=='campaign':
         from datetime import date
@@ -228,21 +229,22 @@ async def report(view,start,end,point_id='',seller_id='',offset=0):
         for k,label in [('missing_load','Загрузка'),('pending_reconcile','Ожидают сверки'),('review','Требуют проверки')]:
             out.append(label+' · '+(', '.join(f"{max(start,x['start'])} — {min(end,x['end'])}" for x in info[k] if x['start']<=end and x['end']>=start) or 'нет пропусков'))
         async with pool().acquire() as conn:return result(out+await info_status(conn,first,last,point))
-    out.append(f'База · {prior:%d.%m.%Y} — {first-DAY:%d.%m.%Y}'+
-               ('' if follow.ready(info,prior,first-DAY) else ' · нет полной сверки'))
+    out.append(f'База · {prior:%d.%m.%Y} — {prior_end:%d.%m.%Y}'+
+               ('' if follow.ready(info,prior,prior_end) else ' · нет полной сверки'))
     async with pool().acquire() as conn, conn.transaction(readonly=True,isolation='repeatable_read'):
         if view=='home':
             history=await conn.fetch(periods.PAYMENTS_SQL,prior,last,point)
         else:
             history=await conn.fetch(detail.PAYMENTS,prior,last,point,None,None)
         current=[r for r in history if r['business_date']>=first]
-        old=[r for r in history if r['business_date']<first]
+        old=[r for r in history if r['business_date']<=prior_end]
         if not current and view!='clients':return result(out+['Нет платёжных записей'])
         if view!='sellers' or not sid:
             out.extend([stats(current),f"Выручка {delta(current,old)} · Чеки {delta(current,old,'checks')} · Средний чек {delta(current,old,'average')}"])
         if view=='home':return result(out)
         all_sales=await read_sales(conn,prior if view in ('clients','drivers','stores') else first,last,
                                    None if view=='clients' else point)
+        all_sales=[r for r in all_sales if not prior_end<r['business_date']<first]
         sales=[r for r in all_sales if r['business_date']>=first and (not point or r['point_id']==point)]
         first_seen={}
         if view in ('clients','sellers'):
@@ -302,7 +304,7 @@ async def report(view,start,end,point_id='',seller_id='',offset=0):
             parts,_,_=customers(all_sales,first,names,point,{},0)
             out.append(f"Клиентов · {len({r['customer_id'] for r in sales if r['customer_id'] is not None})}")
             out.extend(t for t in parts if t.startswith(('Постоянные','Стали ходить','Нет новых')))
-            items0=await conn.fetch(ITEMS,prior,first-DAY,point)
+            items0=await conn.fetch(ITEMS,prior,prior_end,point)
             items1=await conn.fetch(ITEMS,first,last,point)
             out+=item_report(items0,items1,await catalog.read_catalog(conn))
     if view=='sellers' and sid:

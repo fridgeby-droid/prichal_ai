@@ -23,6 +23,9 @@ class Costs:
             if node['refused']: continue
             # Nested/kit totals may overlap parents; do not invent cost allocation.
             if node['parent_key'] or node['line_key'] in parents or i.get('IsModifier') is True or i.get('IsKit') is True or i.get('Folder@') is True:
+                reason='folder' if i.get('Folder@') else 'modifier' if i.get('IsModifier') else 'kit' if i.get('IsKit') else 'child' if node['parent_key'] else 'parent'
+                self.counts['excluded_'+reason]+=1
+                if numeric(i.get('TotalCost')) is not None:self.counts['excluded_with_cost']+=1
                 self.counts['excluded_complex_lines']+=1;continue
             pid=('uuid:'+str(i['NomenclatureUUID']) if i.get('NomenclatureUUID') else
                  'id:'+str(i['Nomenclature']) if i.get('Nomenclature') else None)

@@ -57,6 +57,7 @@ async def create():
         data=await report(**args,export_all=True)
         rows=[{**r,'filters':args,'metadata':data['metadata'],'complete_source':False} for r in data['rows']]
     else: raise ValueError('Для этой выгрузки выберите детальный отчёт товаров, клиентов, средних чеков или аналитики.')
+    if not rows:raise ValueError('Нет строк для выгрузки')
     content=csv_bytes(rows)
     if len(content)>45*1024*1024: raise ValueError('Сузьте период: файл больше 45 МБ.')
     filename=f"prichal-{args['kind']}.csv"

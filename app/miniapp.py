@@ -101,6 +101,16 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
     try:
         with acl.member(uid):
             full=policy['role'] in ('owner','full')
+            if action=='auto_tasks':
+                if not full:raise PermissionError
+                if type(payload.get('enabled')) is not bool:raise ValueError
+                await p.edit(uid,lambda s:s.update(auto_tasks=payload['enabled']))
+                return JSONResponse({'enabled':payload['enabled']},headers={'Cache-Control':'no-store'})
+            if action=='diagnostics':
+                if policy['role']!='owner':raise PermissionError
+                from app.agent.guard import diagnostics
+                from fastapi.encoders import jsonable_encoder
+                return JSONResponse(jsonable_encoder(await diagnostics()),headers={'Cache-Control':'no-store'})
             if action in ('board','xlsx'):
                 if not full:raise PermissionError
                 from app.services import board
@@ -178,7 +188,7 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
             extras={}
             if full:
                 from app.services.board import SECTIONS
-                extras=dict(views=desk.VIEWS,day=str(p.closed(p.now())),today=str(p.local(p.now()).date()),
+                extras=dict(auto_tasks=await p.edit(uid,lambda s:bool(s.get('auto_tasks'))),views=desk.VIEWS,day=str(p.closed(p.now())),today=str(p.local(p.now()).date()),
                             weekly_sections=SECTIONS,
                             reports=routines.REPORTS,rules=routines.RULES,
                             routines=await p.edit(uid,lambda s:s.get('routines') or routines.defaults()))

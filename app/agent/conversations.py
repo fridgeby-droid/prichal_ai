@@ -34,7 +34,7 @@ def bounded(value):
         return {'messages':[],'scope':{}}
     return {'messages':[{'role':m['role'],'content':str(m['content'])[:6000]}
                         for m in value.get('messages',[])[-12:] if m.get('role') in ('user','assistant')],
-            'scope':{k:v for k,v in value.get('scope',{}).items() if k in ('point_id','ambiguous','last_report')}}
+            'scope':{k:v for k,v in value.get('scope',{}).items() if k in ('point_id','ambiguous','last_report','filters','points')}}
 
 
 async def load(session):
@@ -46,7 +46,7 @@ async def load(session):
 
 async def save(session,messages,scope):
     value={'updated_at':datetime.now(timezone.utc).isoformat(),'messages':messages[-12:],
-           'scope':{k:v for k,v in scope.items() if k in ('point_id','ambiguous','last_report')}}
+           'scope':{k:v for k,v in scope.items() if k in ('point_id','ambiguous','last_report','filters','points')}}
     value={**bounded(value),'updated_at':value['updated_at']}
     async with pool().acquire() as conn:
         await conn.execute('''INSERT INTO app_meta(key,value,updated_at) VALUES($1,$2::jsonb,now())

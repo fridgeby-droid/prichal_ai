@@ -217,8 +217,8 @@ async def gaps(conn,a,b,pid):
 
 
 async def review(view,a,b,pid,product,threshold,seller,offset,prior=None,until=None):
-    start=prior or a-(b-a+DAY)
-    last=until or a-DAY
+    from app.services.analysis_calendar import baseline,bridge
+    start,last=(prior,until or a-DAY) if prior else baseline(a,b,c.p.closed(c.p.now()))
     if view=='baskets':start=a
     doc=Review(a,b,product,threshold,view)
     result=dict(previous_from=start,previous_to=last) if start<a else {}
@@ -251,6 +251,9 @@ async def review(view,a,b,pid,product,threshold,seller,offset,prior=None,until=N
             rows=[r for r in await conn.fetch(desk.detail.PAYMENTS,start,b,pid,None,None)
                   if not last<r['business_date']<a]
             result['payments']=factors([r for r in rows if seller is None or r['seller_id']==seller],a)
+            x,y=result['payments']['before'],result['payments']['after']
+            if x and y:
+                result['payments']['calendar_bridge']=bridge(x['revenue'],y['revenue'],x['checks'],y['checks'],(last-start).days+1,(b-a).days+1)
             if view!='drivers':
                 staff=doc.team(rows,await desk.read_sales(conn,a,b,pid),seller)
                 size=6 if view=='audit' else max(1,len(staff)) if offset is None else 20

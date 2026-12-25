@@ -41,6 +41,8 @@ function render(s){
   state=s;const p=s.prefs,active=Object.keys(p).filter(k=>p[k]===true);
   el('role').textContent=names[s.policy.role];
   el('tabs').hidden=!s.views;
+  el('autoTasks').checked=!!s.auto_tasks;
+  el('diagPanel').hidden=s.policy.role!=='owner';
   el('people').hidden=s.policy.role!=='owner';
   if(s.views)setupDesk(s);
   if(!s.views || !currentTab)show('daily');
@@ -416,3 +418,33 @@ el('boardExport').onclick=()=>run(async()=>{
   link.href=URL.createObjectURL(await res.blob());link.download='prichal-'+payload.view+'-'+payload.end+'.xlsx';
   document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
 });
+el('diagOpen').onclick=()=>run(async()=>{
+  const data=await api('diagnostics'), panel=el('diagData');
+  panel.replaceChildren(node('h2','Причал AI · '+data.version));
+  const add=text=>panel.append(node('p',text));
+  add('PostgreSQL доступна · продажи по '+(data.last||'—'));
+  add('Загрузка · '+(data.sync?.status||'нет данных')+' · '+(data.sync?.date_from||'—')+' — '+(data.sync?.date_to||'—'));
+  const q=data.quality;
+  add('Закрытые дни по '+(q.closed_through||'—')+' · интервалов без загрузки '+(q.missing_load||[]).length+' · ждут сверки '+(q.pending_reconcile||[]).length+' · на проверке '+(q.review||[]).length);
+  panel.append(node('h2','За 30 дней'));
+  if(!data.users.length)add('Запросов пока нет');
+  for(const u of data.users){
+    add('ID '+u.uid+' · запросов '+u.requests+' · ошибок '+u.errors);
+    add('Токены вход / выход · '+(u.tokens_in??'—')+' / '+(u.tokens_out??'—')+' · оценка '+(u.cost==null?'без тарифа':'$'+Number(u.cost).toFixed(4)+' за '+u.priced+' запросов'));
+  }
+  panel.append(node('h2','Последние запросы'));
+  for(const r of data.recent){
+    add(new Date(r.at).toLocaleString('ru-RU',{timeZone:'Asia/Yekaterinburg'})+' · ID '+r.uid+' · '+r.seconds+' с · '+(r.error||'ответ')+' · '+(r.estimate_usd==null?'—':'$'+Number(r.estimate_usd).toFixed(5)));
+    if(r.tools.length)add(r.tools.join(' → '));
+  }
+});
+el('autoTasks').onchange=()=>{
+  const box=el('autoTasks'),enabled=box.checked;
+  box.checked=!enabled;
+  if(enabled&&!window.confirm('Разрешить помощнику самостоятельно создавать поручения в вашем личном чате?'))return;
+  run(async()=>{
+    const result=await api('auto_tasks',{enabled});
+    box.checked=result.enabled;
+    return result.enabled?'Автоматические поручения включены':'Поручения только по вашей просьбе';
+  });
+};

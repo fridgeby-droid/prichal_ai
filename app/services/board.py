@@ -93,6 +93,11 @@ async def report(uid,view,start,end,point='',product='',change='',weekday=-1,by=
 
 
 async def tables(uid,view,start,end,point='',product='',selected=None,target=0):
+    if view=='book':
+        from app.services import insights
+        doc=await insights.report(view,start,end,point)
+        if not doc.get('tables'):raise ValueError('Нет данных для книги')
+        return doc
     a,b=periods.period(start,end)
     pid=await periods.point_filter(point)
     names={r['point_id']:r['name'] for r in (await periods.stores())['stores']}
@@ -145,6 +150,10 @@ async def tables(uid,view,start,end,point='',product='',selected=None,target=0):
         table('Сигналы для проверки',['Сигнал','Точка','Чек','ID продажи','Учётка','Время','Сумма, ₽'],
               (r for x in doc['rows'] for r in refs(x)))
     elif view=='hours':
+        doc=await market.run(view,a,b,pid,by='weekday')
+        weekdays=['Пн','Вт','Ср','Чт','Пт','Сб','Вс']
+        grid={(int(x['group']),x['hour']):x['purchases_per_day'] for x in doc['rows']}
+        table('Нагрузка',['Час',*weekdays],[[f'{h:02d}:00',*[grid.get((d,h)) for d in range(7)]] for h in range(24)])
         doc=await market.run(view,a,b,pid)
         table('По часам',['Час','Покупки','Сумма, ₽','На активный день','На учётку в час'],
               ([x[k] for k in ('hour','purchases','sales','per_active_day','per_active_account_hour')] for x in doc['rows']))
@@ -164,6 +173,7 @@ def workbook(doc):
     from openpyxl.utils import get_column_letter
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from datetime import datetime
+    if not any(t['rows'] for t in doc['tables']):raise ValueError('Нет строк для Excel')
     wb=Workbook();wb.remove(wb.active)
     for table in doc['tables']:
         sheet=wb.create_sheet(table['title'][:31]);sheet.freeze_panes='B3'
@@ -179,6 +189,9 @@ def workbook(doc):
         for col,cell in enumerate(sheet[2],1):
             cell.fill=PatternFill('solid',fgColor='12594F');cell.font=Font(color='FFFFFF',bold=True)
             sheet.column_dimensions[get_column_letter(col)].width=38 if col==1 else max(19,len(cell.value)+4)
+        if table['title']=='Нагрузка':
+            from openpyxl.formatting.rule import ColorScaleRule
+            sheet.conditional_formatting.add('B3:H26',ColorScaleRule(start_type='min',start_color='E5F5EF',end_type='max',end_color='F49A51'))
         sheet.auto_filter.ref='A2:'+get_column_letter(sheet.max_column)+str(sheet.max_row)
     out=BytesIO();wb.save(out)
     return out.getvalue()

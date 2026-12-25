@@ -133,6 +133,8 @@ def test_hours(monkeypatch):
             yield dict(business_date=day,point_id=1,sale_id=1,hour=11,store='A',total_price=200,seller_id=1,
                        product_uuid='',product_id=k,name=str(k))
     conn=MagicMock();conn.cursor=cursor
+    conn.fetchval=AsyncMock(return_value=None)
+    conn.fetch=AsyncMock(return_value=[])
     result=asyncio.run(market.hourly(conn,day,day,None,day.weekday(),'store'))
     assert result['rows'][0]['purchases']==1
     assert result['rows'][0]['popular']==[('1',1),('2',1)]
