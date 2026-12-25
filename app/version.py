@@ -1,2 +1,2 @@
-APP_VERSION = "0.6.0"
-BUILD_TAG = "retail-analyst"
+APP_VERSION = "0.6.1"
+BUILD_TAG = "letter-shifts"

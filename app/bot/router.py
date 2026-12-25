@@ -1926,7 +1926,7 @@ async def ai_text(message: Message, request_text: str = '') -> None:
                 await message.answer_document(BufferedInputFile(attachment['content'],filename=attachment['filename']))
             except Exception:
                 logger.exception('CSV delivery failed')
-                await message.answer('CSV подготовлен, но отправить его не удалось. Повторите просьбу о файле.')
+                await message.answer('Файл подготовлен, но отправить его не удалось. Повторите просьбу о файле.')
 
     except Exception as exc:
         logger.exception("Agent request failed")

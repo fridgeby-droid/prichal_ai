@@ -93,6 +93,9 @@ async def report(uid,view,start,end,point='',product='',change='',weekday=-1,by=
 
 
 async def tables(uid,view,start,end,point='',product='',selected=None,target=0):
+    if view=='letters':
+        from app.services import letter_shifts
+        return letter_shifts.tables(await letter_shifts.report(start,end,point))
     if view=='book':
         from app.services import insights
         doc=await insights.report(view,start,end,point)
@@ -189,6 +192,11 @@ def workbook(doc):
         for col,cell in enumerate(sheet[2],1):
             cell.fill=PatternFill('solid',fgColor='12594F');cell.font=Font(color='FFFFFF',bold=True)
             sheet.column_dimensions[get_column_letter(col)].width=38 if col==1 else max(19,len(cell.value)+4)
+        if table['title']=='По сменам' and 'ID продавца' in table['headers']:
+            sheet.column_dimensions['B'].width=32
+            sheet.column_dimensions['D'].width=24
+            sheet.column_dimensions['E'].width=30
+            sheet.freeze_panes='G3'
         if table['title']=='Нагрузка':
             from openpyxl.formatting.rule import ColorScaleRule
             sheet.conditional_formatting.add('B3:H26',ColorScaleRule(start_type='min',start_color='E5F5EF',end_type='max',end_color='F49A51'))

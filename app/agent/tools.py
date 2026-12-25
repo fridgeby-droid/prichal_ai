@@ -996,3 +996,17 @@ async def decimal_calculator(expression:str)->str:
     from app.agent.guard import compute
     return _dump(dict(value=compute(expression)))
 
+
+@tool
+async def letter_shift_report(date_from:str,date_to:str,point_id:str,mode:str='text',by_seller:bool=True,
+                              shift:str='',seller_id:str='')->str:
+    """Полный отчёт по продажам букв ПРИЧАЛ. Даты YYYY-MM-DD, ID магазина или network.
+    mode text, xlsx или both. by_seller=true для ФИО, ID и шести букв по каждой смене.
+    false для таблицы дата × день/ночь по каждой точке. shift DAY/NIGHT либо пусто для обеих.
+    Все строки сразу. Ответ и файлы подготовлены программно, не вызывай второй экспорт."""
+    from app.agent.letter_report import deliver
+    await _control_uid()
+    if not point_id:raise ValueError('Нужен магазин или network')
+    await deliver(request_scope.get(),date_from,date_to,resolve_point(point_id),mode,by_seller,shift,seller_id)
+    return _dump(dict(status='READY',delivery='Полный ответ подготовлен. Заверши вызовы.'))
+

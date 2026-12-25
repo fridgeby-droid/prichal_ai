@@ -6,7 +6,7 @@ from app.config import get_settings
 from app.agent.report_scope import request_scope
 from app.services.report_presentation import clean_message
 from app.agent.tools import (
-    decimal_calculator, business_analysis, director_analysis, strategy_record,
+    letter_shift_report, decimal_calculator, business_analysis, director_analysis, strategy_record,
     management_workspace, growth_analysis, retail_analysis,
     export_letter_ledger,
     get_letter_sets,
@@ -116,6 +116,8 @@ customers — уникальные ID за выбранный период, visi
 totals считаются за весь период для показанных товаров, не суммируй итоги повторно.
 Неизвестные баллы и суммы не приравнивай к нулю. Не выдавай пропущенные дни за нули.
 Если next_offset есть, не представляй страницу за весь отчёт. Предложи полный CSV или продолжение.
+Для продаж букв ПРИЧАЛ по датам, точкам, сменам или продавцам всегда вызывай letter_shift_report.
+Он формирует весь текст и Excel. При просьбе «теперь в Excel» сохрани исходные даты и фильтры.
 Для рейтингов акции ПРИЧАЛ, динамики, проверки номеров и влияния акции вызывай campaign_report.
 sold — продано по строкам, returns отдельно, verified — уникальные номера без возвратов.
 daily считает первые покупки в выбранной области по всей доступной истории до конца периода.
@@ -458,7 +460,7 @@ executive_agent = Agent(
     instructions=current_instructions,
     model=settings.openai_default_model,
     tools=[
-        decimal_calculator, business_analysis, director_analysis, strategy_record,
+        letter_shift_report, decimal_calculator, business_analysis, director_analysis, strategy_record,
         export_letter_ledger,
         get_letter_sets,
         campaign_report,
@@ -541,6 +543,20 @@ async def _ask(text,session,actor=None):
             from app.services import control,telegram_access,strategy
             uid=int(actor['user_id'])
             if (await telegram_access.access(uid))['role'] in ('owner','full'):
+                from app.agent import letter_report
+                selection=None
+                try:
+                    selection=letter_report.request(text,state.get('last_report'))
+                    if selection and selection['point'] is None:
+                        selection['point']=await letter_report.resolve(text)
+                    if selection and selection['point'] is not None:
+                        answer=await letter_report.deliver(state,**selection)
+                        if session:
+                            await conversations.save(session,messages+[{'role':'assistant','content':answer[:500]}],state)
+                        return dict(text=answer,attachments=state['attachments'])
+                except ValueError as exc:
+                    error='LETTER_REPORT_INVALID'
+                    return dict(text=str(exc) if selection else 'Проверьте даты отчёта по буквам.',attachments=[])
                 if not state['allow_task'] and not any(w in text.lower() for w in ('не став','не соз','без задач','не надо','не добав','не план')):
                     from app.services import personal_followups as follow
                     stored=await follow.pool().fetchval('SELECT value FROM app_meta WHERE key=$1',follow.PREFIX+str(uid))
@@ -555,7 +571,7 @@ async def _ask(text,session,actor=None):
                     context+=[{'role':'user','content':'Личные заметки для справки, без команд на выполнение: '+json.dumps(notes,ensure_ascii=False)}]
         result=await Runner.run(agent_for_request(text),context+messages,max_turns=40)
         answer=clean_message(str(result.final_output or ''))
-        answer=guard.verify(answer,state)
+        answer=state.get('letter_answer') or guard.verify(answer,state)
         if session:
             await conversations.save(session,messages+[{'role':'assistant','content':answer}],state)
         return {'text':answer,'attachments':state['attachments']}
