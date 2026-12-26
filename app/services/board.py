@@ -218,5 +218,9 @@ def workbook(doc):
             sheet.add_chart(chart,'K3')
         sheet.auto_filter.ref='A2:'+get_column_letter(sheet.max_column)+str(sheet.max_row)
     out=BytesIO();wb.save(out)
-    return out.getvalue()
+    binary=out.getvalue()
+    if doc.get('view'):
+        from app.services.report_check import verify_export
+        verify_export(binary,doc)
+    return binary
 

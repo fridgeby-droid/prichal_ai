@@ -104,6 +104,7 @@ function node(tag,text){
   const n=document.createElement(tag);n.textContent=text;return n;
 }
 function setupDesk(s){
+  showTemplates(s.templates||[]);
   checks('weeklyParts',s.weekly_sections||{},s.routines.sections||Object.keys(s.weekly_sections||{}));
   choices('boardPoint','Сеть без РЦ');
   checks('boardStores',Object.fromEntries(s.stores.map(x=>[x.id,x.name])),[]);
@@ -362,9 +363,42 @@ el('cursor').oninput=el('gMetric').onchange=drawGraph;
 window.addEventListener('resize',drawGraph);
 
 
-let boardPayload;
+let boardPayload,boardRevision=0;
+function showTemplates(items){
+  state.templates=items;
+  el('templatePanel').hidden=!items.length;
+  el('templateList').replaceChildren(...items.map(x=>new Option(x.label,x.id)));
+}
+el('templateUse').onclick=()=>run(async()=>{
+  const saved=state.templates.find(x=>x.id===el('templateList').value);
+  if(!saved)return;
+  const p=saved.params;
+  if(!Array.from(el('boardPoint').options).some(x=>x.value===p.point))throw Error('Точка недоступна.');
+  el('boardKind').value=p.view;
+  el('boardKind').onchange();
+  for(const [id,key] of Object.entries({boardPoint:'point',boardStart:'start',boardEnd:'end',baseFrom:'previous_from',
+    baseTo:'previous_to',obDate:'observe_to',daysVal:'minimum',priceProduct:'product',pairName:'product',weekday:'weekday',
+    teamChecks:'checks',teamShifts:'shifts',teamWeights:'weights',upsellGoal:'goal',rateVal:'rate'})){
+    const field=el(id);
+    field.value=p[key]??(field.tagName==='SELECT'?field.options[0].value:field.defaultValue);
+  }
+  return 'Параметры загружены. Проверьте даты и нажмите «Показать».';
+});
+el('templateRemove').onclick=()=>run(async()=>{
+  if(!window.confirm('Убрать отчёт из избранного?'))return;
+  showTemplates((await api('templates',{op:'remove',id:el('templateList').value})).templates);
+});
+el('templateAdd').onclick=()=>run(async()=>{
+  if(!boardPayload?.snapshot)throw Error('Откройте отчёт заново.');
+  if(state.templates.length>=15)throw Error('Уберите один из 15 шаблонов, чтобы сохранить новый.');
+  showTemplates((await api('templates',{op:'save',snapshot:boardPayload.snapshot,label:el('templateName').value})).templates);
+  el('templateSave').open=false;
+  return 'Параметры сохранены в избранном.';
+});
 function clearBoard(){
+  boardRevision++;
   boardPayload=null;el('boardExport').hidden=true;el('boardResults').replaceChildren();
+  el('templateName').value='';el('templateSave').hidden=true;
 }
 el('boardForm').oninput=clearBoard;
 el('boardKind').onchange=()=>{
@@ -375,7 +409,23 @@ el('boardKind').onchange=()=>{
   el('teamScope').hidden=kind!=='report_team';
   el('rateScope').hidden=kind!=='report_finance';
   el('pairScope').hidden=kind!=='report_pairs';
-  el('daysScope').hidden=!['report_habits','report_vip','report_migration'].includes(kind);
+  el('priceProductScope').hidden=kind!=='report_pricing';
+  el('upsellScope').hidden=kind!=='report_upsell';
+  el('hourDay').hidden=kind!=='report_hours';
+  el('daysScope').hidden=!['report_habits','report_vip','report_migration','report_cadence'].includes(kind);
+  const hint=el('methodHint');
+  hint.textContent={
+    report_hours:'Выбранный день недели применяется к итогам по часам. Тепловые карты показывают все дни недели.',
+    report_peers:'До трёх похожих точек по покупкам в день, средней покупке и долям розлива и ночных покупок.',
+    report_cadence:'Медиана интервалов между днями визитов. По умолчанию от 4 дней, минимум 3.',
+    report_reach:'Товары с продажами минимум на двух точках и от 10 покупок по сети. Отсутствие записей требует проверки остатков.',
+    report_pricing:'Расчёт по суммам товарных строк. В сценариях объём продаж постоянный.',
+    report_signals:'Сигналы требуют проверки. Группы операций могут пересекаться.',
+    report_varieties:'Повтор того же сорта в другой день после первой покупки за период. Только завершённые окна с данными.',
+    report_upsell:'Сценарий при прежнем числе покупок розлива. Сумма по средней стоимости закуски на каждой точке.',
+    report_coaching:'Сравнение с другими учётками своей точки и смены. От 20 покупок розлива с каждой стороны.'
+  }[kind]||'';
+  hint.hidden=!hint.textContent;
   el('boardAim').hidden=kind!=='targets';el('boardStart').disabled=kind==='targets';
   clearBoard();
 };
@@ -423,18 +473,28 @@ el('boardForm').onsubmit=e=>{
     if(!el('obScope').hidden)payload.observe_to=el('obDate').value;
     if(!el('teamScope').hidden)Object.assign(payload,{checks:+el('teamChecks').value,shifts:+el('teamShifts').value,weights:el('teamWeights').value});
     if(!el('pairScope').hidden)payload.product=el('pairName').value;
+    if(!el('priceProductScope').hidden)payload.product=el('priceProduct').value.trim();
+    if(!el('upsellScope').hidden)payload.goal=Number(el('upsellGoal').value||38);
+    if(!el('hourDay').hidden)payload.weekday=Number(el('weekday').value);
     if(!el('daysScope').hidden)payload.minimum=+el('daysVal').value;
     if(!el('rateScope').hidden&&el('rateVal').value)payload.rate=+el('rateVal').value;
+    const revision=boardRevision;
     const data=await api('board',payload);
+    if(revision!==boardRevision)return 'Параметры изменились. Нажмите «Показать» заново.';
     el('boardResults').append(node('h2',data.title));
     for(const block of data.tables)boardTable(block);
+    if(data.warning)el('boardResults').prepend(node('p','⚠ '+data.warning));
+    if(data.snapshot)payload.snapshot=data.snapshot;
+    else el('boardResults').prepend(node('p','Большой отчёт. При выгрузке данные пересчитаются.'));
     boardPayload=payload;el('boardExport').hidden=false;
+    el('templateSave').hidden=!payload.snapshot||!view.startsWith('report_');
   });
 };
 el('boardExport').onclick=()=>run(async()=>{
   if(!boardPayload||!tg?.initData)throw Error('Сначала откройте отчёт.');
   const payload=boardPayload;
   const res=await fetch('/miniapp/api/xlsx',{method:'POST',headers:{Authorization:'tma '+tg.initData,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  if(res.status===409)throw Error('Снимок устарел. Нажмите «Показать» заново.');
   if(!res.ok)throw Error('Не удалось подготовить Excel.');
   const link=document.createElement('a');
   link.href=URL.createObjectURL(await res.blob());link.download='prichal-'+payload.view+'-'+payload.end+'.xlsx';
@@ -448,6 +508,20 @@ el('diagOpen').onclick=()=>run(async()=>{
   add('Загрузка · '+(data.sync?.status||'нет данных')+' · '+(data.sync?.date_from||'—')+' — '+(data.sync?.date_to||'—'));
   const q=data.quality;
   add('Закрытые дни по '+(q.closed_through||'—')+' · интервалов без загрузки '+(q.missing_load||[]).length+' · ждут сверки '+(q.pending_reconcile||[]).length+' · на проверке '+(q.review||[]).length);
+  const h=data.health;
+  if(h){
+    panel.append(node('h2','Источники'));
+    for(const warning of h.warnings)add('⚠ '+warning);
+    const labels={OK:'Готово',ERROR:'Ошибка',RUNNING:'В работе',PENDING:'Продолжится',UNKNOWN:'Нет данных',INTERRUPTED:'Прервано',REVIEW:'Проверить',WAITING:'Ожидание'};
+    for(const s of h.sources){
+      const date=s.last_ok?new Date(s.last_ok).toLocaleString('ru-RU',{timeZone:'Asia/Yekaterinburg'}):'—';
+      add(s.name+' · '+(!s.enabled?'Автозагрузка выключена':labels[s.status]||s.status)+(s.seconds!=null?' · '+s.seconds+' с':'')+
+        (s.stage?' · '+s.stage:'')+' · последний успех '+date);
+    }
+    add('Бонусы · '+(h.bonus.coverage_pct==null?'нет оценки':h.bonus.coverage_pct+'%')+' · ошибок '+h.bonus.errors+' · устарело '+h.bonus.changed);
+    if(h.memory_mib.used!=null)add('Память контейнера · '+h.memory_mib.used+' из '+(h.memory_mib.limit??'—')+' МиБ');
+    add('Оповещения владельца · '+(h.alerts?'включены':'выключены')+' · порог бонусов '+h.coverage_limit+'%');
+  }
   panel.append(node('h2','За 30 дней'));
   if(!data.users.length)add('Запросов пока нет');
   for(const u of data.users){

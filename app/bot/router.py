@@ -1909,6 +1909,60 @@ async def cancel_report(message: Message):
     else:await message.answer('Активного отчёта нет.')
 
 
+def report_buttons(token):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="📊 Excel",callback_data='brief:x:'+token),
+        InlineKeyboardButton(text="Как рассчитано",callback_data='brief:m:'+token)]])
+
+
+@router.callback_query(F.data.startswith('brief:'))
+async def brief_action(callback):
+    from aiogram.types import BufferedInputFile
+    from app.agent.brief_route import method
+    from app.services import telegram_access,report_snapshots,board
+    uid=callback.from_user.id
+    message=callback.message
+    if (not isinstance(message,Message) or message.chat.type!='private' or message.chat.id!=uid
+            or (await telegram_access.access(uid))['role'] not in ('owner','full')):
+        return await callback.answer('Нет доступа.',show_alert=True)
+    op,_,token=callback.data.removeprefix('brief:').partition(':')
+    try:
+        opts,doc=report_snapshots.chat_result(uid,token)
+    except ValueError as exc:
+        return await callback.answer(str(exc),show_alert=True)
+    await callback.answer()
+    if op=='m':return await message.answer(method(opts))
+    if op!='x':return
+    try:
+        async with _agent_semaphore:
+            data=await asyncio.to_thread(board.workbook,doc)
+        if len(data)>45*1024*1024:raise ValueError
+        name=f"prichal-{opts['view']}-{opts['point'] or 'network'}-{opts['start']}-{opts['end']}.xlsx"
+        await message.answer_document(BufferedInputFile(data,filename=name))
+    except Exception as exc:
+        logger.warning('Snapshot Excel delivery failed: %s',type(exc).__name__)
+        await message.answer('Не удалось передать файл. Проверьте период и повторите выгрузку.')
+
+
+@router.message(F.document)
+async def long_question(message: Message):
+    # Only an explicitly marked UTF-8 question in a private chat, never an arbitrary attachment.
+    if message.chat.type!='private' or not _allowed(message):return
+    doc=message.document
+    if (message.caption or '').strip().casefold()!='запрос' or not (doc.file_name or '').lower().endswith('.txt'):
+        return await message.answer('Для длинного вопроса приложите файл .txt в UTF-8 с подписью «Запрос».')
+    if not doc.file_size or doc.file_size>48000:
+        return await message.answer('Размер вопроса в файле — до 48 000 байт.')
+    try:
+        data=await message.bot.download(doc,timeout=20)
+        text=data.read(48001).decode('utf-8-sig').strip()
+        if not text or len(text)>16000 or '\x00' in text:raise ValueError
+    except Exception:
+        return await message.answer('Нужен текстовый файл UTF-8 с вопросом до 16 000 символов.')
+    await ai_text(message,text)
+
+
 @router.message(F.text)
 async def ai_text(message: Message, request_text: str = '') -> None:
     if not _allowed(message):
@@ -1929,7 +1983,9 @@ async def ai_text(message: Message, request_text: str = '') -> None:
     try:
         async def execute():
             async with _agent_semaphore:
-                return await ask_with_files(text,key,personal_actor(message))
+                actor=personal_actor(message)
+                if getattr(message,'document',None):actor['report_only']=True
+                return await ask_with_files(text,key,actor)
         if key in _pending_reports:
             await status.edit_text("Дождитесь предыдущего ответа или отправьте /cancelreport")
             return
@@ -1952,13 +2008,16 @@ async def ai_text(message: Message, request_text: str = '') -> None:
             answer = "Не удалось сформировать ответ."
 
         # Common session presentation handles HTML and safe message splitting.
-        await status.edit_text(answer)
+        if response.get('brief_token'):
+            await status.edit_text(answer,reply_markup=report_buttons(response['brief_token']))
+        else:
+            await status.edit_text(answer)
         from aiogram.types import BufferedInputFile
         for attachment in response['attachments']:
             try:
                 await message.answer_document(BufferedInputFile(attachment['content'],filename=attachment['filename']))
             except Exception:
-                logger.exception('CSV delivery failed')
+                logger.exception('Report delivery failed')
                 await message.answer('Файл подготовлен, но отправить его не удалось. Повторите просьбу о файле.')
 
     except Exception as exc:

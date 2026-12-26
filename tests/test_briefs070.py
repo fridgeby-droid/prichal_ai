@@ -43,6 +43,42 @@ def sale(day,cid=1,point=1,name='Эль',cost=100):
     x.items=[(name,name,'РОЗЛИВ','л',D(1),D(cost))]
     return x
 
+def test_cohort_followup_excludes_late_customers_but_counts_repeat_across_stores():
+    rows=[sale(29),sale(30,1,2),sale(30,2,2)]
+    summary,windows=b.cohort(rows,{1:t},a,t,t+7*DAY,{1:'А',2:'Б'})
+    assert [row[:4] for row in summary['rows']]==[['Все',1,0,0],['А',1,0,0]]
+    assert windows['rows'][0][:5]==['Все',7,1,1,100]
+
+@pytest.mark.asyncio
+async def test_diagnosis_continues_after_failed_report(monkeypatch,capsys):
+    from argparse import Namespace
+    from scripts import diagnose_070 as diag
+    monkeypatch.setattr(diag,'init_db',AsyncMock())
+    monkeypatch.setattr(diag,'close_db',AsyncMock())
+    check=AsyncMock(side_effect=[KeyError('private'),None,None])
+    monkeypatch.setattr(diag,'check_view',check)
+    args=Namespace(views=['cohort','habits','rfm'])
+    assert await diag.run(args)==1
+    assert [call.args[1] for call in check.await_args_list]==args.views
+    log=capsys.readouterr().out
+    assert 'KeyError' in log and 'private' not in log
+
+@pytest.mark.parametrize('new_category',[False,True])
+def test_review_changed_sellers_and_categories(new_category):
+    old,new=sale(-1,cost=310),sale(0,cost=600)
+    new.seller='Пётр'
+    if new_category:
+        new.items=[('C','Сыр','Снеки','шт',D(1),D(600))]
+    pay=[dict(point_id=1,shift_type='NIGHT',business_date=x.day,revenue=x.amount,
+              checks=1,returns=D(0)) for x in (old,new)]
+    tabs=b.investigations(pay,[old,new],a,t,date(2026,10,1),a-DAY,{1:'А'})
+    assert not any(tab['title']=='Сценарии без сложения' for tab in tabs)
+    assert [r[-1] for r in tabs[-1]['rows']]==[D(-10),D(20)]
+    assert [r[-1] for r in tabs[-2]['rows']]==([D(-10),D(20)] if new_category else [D(10)])
+    wb=load_workbook(BytesIO(board.workbook(dict(title='Обзор',tables=tabs))),read_only=True)
+    assert wb['Продавцы'].max_row==4
+    wb.close()
+
 def test_real_windows():
     v=[sale(j) for j in range(20)]
     v[8]=sale(8,name='Буква А')
@@ -98,6 +134,10 @@ async def test_tabs(view,monkeypatch):
     def pay(j):
         return dict(point_id=1,business_date=a+j*DAY,seller_id=1,shift_type='NIGHT',revenue=D(100),checks=3,returns=D(1))
     async def fetch(sql,*args):
+        if 'AS card_ref' in sql:
+            return [dict(point_id=1,sale_id=5,is_return=True,total_price=D(2000),business_date=a,seller_name='Иван')]
+        if 'FROM retail_stores' in sql and view in ('reach','peers'):
+            return [dict(point_id=1,name='А'),dict(point_id=2,name='Б')]
         if 'FROM retail_stores' in sql:return [dict(point_id=1,name='А')]
         if 'min(business_date)' in sql:return [dict(customer_id=1,d=a-DAY),dict(customer_id=2,d=a)]
         if 'employee_work_shifts' in sql:return [dict(point_id=1,seller_id=1,seller='Иван',n=9,amount=D(500),shift_type='NIGHT')]
@@ -109,6 +149,7 @@ async def test_tabs(view,monkeypatch):
     db.cursor=cursor
     monkeypatch.setattr(b.market,'hourly',AsyncMock(return_value={'rows':[dict(hour=1,group='4',payment_revenue=10,checks=2,calendar_days=4,purchases_per_day=.25,payment_average=5,payment_revenue_day=2.5)]}))
     async def read(db,start,end,*args):
+        if view in ('reach','peers'):return [sale(0),sale(2,2,2)],True
         return [sale(j) for j in range(-31,40) if start<=a+j*DAY<=end]+[sale(0,2)],True
     monkeypatch.setattr(i,'read',read)
     monkeypatch.setattr(b.ledger,'read_lines',AsyncMock(return_value=[dict(customer_id='1',customer='Тест',product='Буква П',quantity=1,returned_serials_observed=[],serials=['1234'],is_return=False,status='OK',point_id=1,sale_id=1,business_date=str(a),time=None)]))

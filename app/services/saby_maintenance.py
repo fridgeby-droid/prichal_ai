@@ -1,5 +1,7 @@
 """Persistent orchestration of existing supported Saby readers."""
 import json
+import asyncio
+from time import monotonic
 from datetime import date,datetime,timedelta
 from zoneinfo import ZoneInfo
 from uuid import uuid4
@@ -151,6 +153,10 @@ async def update(start=None,end=None,all_history=False,resume=False,component=No
                 state['sales_windows']=missing_ranges(start,end,coverage)
                 if not points: state['warnings'].append('PRICE_POINTS_NOT_CONFIGURED')
                 await save(key,state)
+            # Resume the saved list even across deployments. A long interruption
+            # must not turn old content into a fresh snapshot of every price.
+            if automatic and component=='prices' and 'cycle_started' not in state:
+                state['cycle_started']=state.get('updated_at') or datetime.now().astimezone().isoformat()
             state['status']='RUNNING'
             state.pop('error_type',None)
             state.pop('error_code',None)
@@ -168,8 +174,13 @@ async def update(start=None,end=None,all_history=False,resume=False,component=No
                 state['updated_at']=datetime.now().astimezone().isoformat()
                 await save(key,state)
                 print(f'Saby update: {name}',flush=True)
-                async with keep_lock_alive(lock_conn):
-                    await fn()
+                began=monotonic()
+                try:
+                    async with keep_lock_alive(lock_conn):
+                        await fn()
+                finally:
+                    if group=='prices':
+                        state.setdefault('stage_seconds',{})[name]=round(monotonic()-began,2)
                 state['done'].append(name)
                 stages_run+=1
                 state['updated_at']=datetime.now().astimezone().isoformat()
@@ -215,6 +226,11 @@ async def update(start=None,end=None,all_history=False,resume=False,component=No
                         await stage(f'price:{point}:{price_id}',contents)
                 # Longest stage last, durable per-sale cache shared with bonuses CLI.
                 await stage('bonuses_all_local_customer_sales',bonuses)
+            except asyncio.CancelledError:
+                if automatic and component=='prices':
+                    state.update(status='INTERRUPTED',updated_at=datetime.now().astimezone().isoformat())
+                    await save(key,state)
+                raise
             except StageBudgetReached:
                 state['status']='PENDING'
                 state['current_stage']=None

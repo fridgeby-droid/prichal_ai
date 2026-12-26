@@ -7,28 +7,13 @@ from statistics import mean
 from itertools import product as pairs_of
 from app.services import insights as i, letter_shifts as ls, letter_ledger as ledger, tenders, market
 from app.services.control import ratio
+from app.services import growth
+from app.services.report_math import table, clients, choices, amount, pct, days, gap
 from app.services.analysis_calendar import DAY, baseline
 from app.db.database import pool
 from scripts.diagnose_serials import product as letter
 
-TITLES=dict(rfm='Давность, частота и расходы',abc='ABC/XYZ',bonus='Бонусная программа',vip='Потерянные клиенты',migration='Миграция',
-    cohort='Удержание',habits='Предпочтения',switches='Смена сортов',team='Рейтинг продавцов',
-    forecast='Прогноз',action='Участие в акции',sets='Комплекты ПРИЧАЛ',letters_rank='Продажа букв',
-    pairs='Совместные покупки',hours='По часам',finance='Оплаты',review='Обзор сети')
-def table(name,heads,rows):
-    heads=heads.split('|') if isinstance(heads,str) else heads
-    data=[list(r) for r in rows]
-    if any(len(r)!=len(heads) for r in data):raise ArithmeticError(name)
-    return dict(title=name,headers=heads,rows=data)
-
-def pct(x,n):return ratio(x,n,100)
-def amount(v):return sum(x.amount for x in v)
-def days(v):return len({x.day for x in v})
-def clients(v):return i.group((x for x in v if x.customer is not None),lambda x:x.customer)
-def gap(v):
-    n=days(v)
-    if n>1:return ratio((max(x.day for x in v)-min(x.day for x in v)).days,n-1)
-def choices(c,n=3):return ', '.join(str(k) for k in sorted(c,key=lambda k:(-c[k],str(k)))[:n])
+from app.services.report_catalog import TITLES
 
 def segments(rows,a,b,first,minimum):
     buckets=defaultdict(list)
@@ -81,7 +66,8 @@ def bonus(rows,a,b,end):
 def cohort(rows,first,a,b,end,names,pid=None):
     by=defaultdict(list)
     for k,v in clients(rows).items():
-        if not a<=first[k]<=b:continue
+        # Follow-up sales can include customers first seen after the cohort cutoff.
+        if k not in first or not a<=first[k]<=b:continue
         v.sort(key=lambda x:(x.day,x.when is None,x.when,x.id,x.point))
         if pid and v[0].point!=pid:continue
         by['Все'].append(v)
@@ -347,22 +333,28 @@ async def letter_rank(conn,a,b,pid,names,staff,pay):
 def review(pay,a,b,prior,last,names):
     left=(last-prior).days+1;right=(b-a).days+1
     out=[]
-    def add(label,v):
+    features=[]
+    def add(label,v,detail=False):
         x=i.payment([r for r in v if prior<=r['business_date']<=last]);y=i.payment([r for r in v if a<=r['business_date']<=b])
         if not x['checks'] or not y['checks']:return
         l=x['revenue']/left;r=y['revenue']/right
         diff=y['revenue']-x['revenue']
         z=i.bridge(x['revenue'],y['revenue'],x['checks'],y['checks'],left,right)
         if z['delta']!=round(diff,2):raise ArithmeticError('Ошибка проверки факторов')
-        out.append([label,x['revenue'],y['revenue'],diff,round(l,2),round(r,2),pct(r-l,l),z['days'],z['checks_per_day'],z['average_check']])
+        target=features if detail else out
+        target.append([label,x['revenue'],y['revenue'],diff,round(l,2),round(r,2),pct(r-l,l),z['days'],z['checks_per_day'],z['average_check']])
     add('Все',pay)
     for k,v in i.group(pay,lambda x:x['shift_type']).items():add(ls.SHIFTS.get(k,'Без смены'),v)
     for k,v in i.group(pay,lambda x:x['point_id']).items():add(names[k],v)
+    for (p,shift),v in i.group(pay,lambda x:(x['point_id'],x['shift_type'])).items():
+        add(names[p]+' · '+ls.SHIFTS.get(shift,'Без смены'),v,True)
     if not out:raise ValueError('Нет сопоставимых продаж.')
-    return [table('Сравнение','Разрез|База|Период|Разница|В день до|В день после|В день, %|Вклад дней|Вклад чеков в день|Вклад среднего чека',out)]
+    header='Разрез|База|Период|Разница|В день до|В день после|В день, %|Вклад дней|Вклад чеков в день|Вклад среднего чека'
+    return [table('Сравнение',header,out),table('Магазины и смены',header,sorted(features,key=lambda r:r[5]-r[4]))]
 
 async def build(view,start,end,point='',previous_from='',previous_to='',observe_to='',minimum=0,checks=100,shifts=5,
-                source='',weekday=-1,rate=None,weights='25,25,20,15,15',exclude=True):
+                source='',weekday=-1,rate=None,weights='25,25,20,15,15',exclude=True,goal=38):
+    if not 0<=goal<=100:raise ValueError('Целевая доля должна быть от 0 до 100%.')
     if bool(previous_from)!=bool(previous_to):raise ValueError('Укажите обе даты базы.')
     if view not in TITLES or weekday not in range(-1,7) or min(minimum,checks,shifts)<0 or rate is not None and not 0<=rate<=100:raise ValueError('Проверьте параметры отчёта.')
     if view=='abc':
@@ -402,7 +394,15 @@ async def build(view,start,end,point='',previous_from='',previous_to='',observe_
                  FROM retail_employee_work_shifts WHERE business_date BETWEEN $1 AND $2 AND ($3::bigint IS NULL OR point_id=$3)
                  GROUP BY point_id,seller_id,shift_type""",a,b,pid)
         if view=='letters_rank':tabs=await letter_rank(conn,a,b,pid,{k:v for k,v in names.items() if not pid or k==pid},staff,pay)
-        elif view=='forecast':tabs=forecast(pay,a,b,stop,names)+backtest(pay,a,b,stop,names)
+        elif view=='forecast':
+            tabs=forecast(pay,a,b,stop,names)+backtest(pay,a,b,stop,names)+[growth.model_choice(pay,a,b,names)]
+        elif view=='signals':
+            tabs=await growth.signals(conn,a,b,pid,names)
+        elif view in growth.TITLES:
+            records,catalog=await i.read(conn,a,b,None if view in growth.NETWORK else pid,True)
+            if not records:raise ValueError('Нет покупок за выбранные даты.')
+            if view in growth.CATALOG and not catalog:raise ValueError('Требуется каталог для определения розлива.')
+            tabs=growth.calculate(view,records,a,b,names,pid,minimum,goal,source)
         elif view=='review':
             records,_=await i.read(conn,prior,b,pid,True)
             tabs=investigations(pay,records,a,b,prior,last,names)
@@ -456,7 +456,13 @@ async def build(view,start,end,point='',previous_from='',previous_to='',observe_
     if view=='hours' and weekday>=0:title+=' · '+'Пн Вт Ср Чт Пт Сб Вс'.split()[weekday]
     if view=='hours':title+=' · час по местному времени, день недели по бизнес-дате'
     if view=='forecast':title+=f' · прогноз на {b+DAY:%m.%Y} · модель по истории'
-    return dict(title=title,tables=tabs)
+    if view=='pricing' and source:title+=' · '+source.strip()[:140]
+    if view=='upsell':title+=f' · цель {goal:g}%'
+    from app.services.report_check import verify
+    doc=dict(title=title,tables=tabs,view=view)
+    verify(doc)
+    if doc.get('warning'):doc['title']+=' · Проверить расхождения'
+    return doc
 
 def backtest(pay,a,b,end,names):
     from statistics import median
@@ -504,12 +510,17 @@ def investigations(pay,rows,a,b,prior,last,names):
     old=[x for x in rows if x.day<=last]
     now=[x for x in rows if x.day>=a]
     if not old or not now:raise ValueError('Для сравнения нужны продажи обоих периодов.')
+    # Missing groups contribute integer zero. Keep both daily averages in Decimal.
+    base_days=D((last-prior).days+1)
+    current_days=D((b-a).days+1)
+    def comparison(k,l,r):
+        return [k,l,r,r-l,round(r/current_days-l/base_days,2)]
     def delta(key):
         base=i.group(old,key);after=i.group(now,key)
         data=[]
         for k in base.keys()|after.keys():
             l=amount(base[k]);r=amount(after[k])
-            data.append([k,l,r,r-l,round(r/((b-a).days+1)-l/((last-prior).days+1),2)])
+            data.append(comparison(k,l,r))
         return sorted(data,key=lambda x:x[4])
     def category(items):
         totals=Counter()
@@ -519,12 +530,17 @@ def investigations(pay,rows,a,b,prior,last,names):
     l=category(old);r=category(now)
     customers=clients(old);after=clients(now)
     lost=customers.keys()-after.keys()
-    opportunities=i.potential(now,[x for x in pay if x['business_date']>=a],names)['rows']
+    # A single filtered shop is not its own network benchmark.
+    paid=[x for x in pay if a<=x['business_date']<=b]
+    comparable={x.point for x in now} & {r['point_id'] for r in paid if r['checks']}
+    opportunities=i.potential(now,paid,names)['rows'] if len(comparable)>1 else []
+    staff={(x.point,x.seller):x.name for x in rows if x.name}
     tables.extend([table('Клиенты','В базе|Вернулись|Без покупок|Расходы отсутствующих в базе|Только в периоде',
         [[len(customers),len(customers.keys()&after.keys()),len(lost),sum(amount(customers[k]) for k in lost),len(after.keys()-customers.keys())]]),
         table('Сценарии без сложения','Точка|Средний чек|Допродажи, %|До чека сети|До доли сети|Максимум, ₽',
             [[x['store'],x['average'],x['snack_pct'],x['check_gap'],x['snack'],x['additional']] for x in opportunities]),
         table('Категории','Категория|В базе|Сейчас|Разница, ₽|Разница в день',sorted(
-            [[k,l[k],r[k],r[k]-l[k],round(r[k]/((b-a).days+1)-l[k]/((last-prior).days+1),2)] for k in l.keys()|r.keys()],key=lambda z:z[4])),
-        table('Продавцы','Точка и учётка|В базе|Сейчас|Разница, ₽|Разница в календарный день',delta(lambda x:names[x.point]+' · '+str(x.seller)))])
-    return tables
+            [comparison(k,l[k],r[k]) for k in l.keys()|r.keys()],key=lambda z:z[4])),
+        table('Продавцы','Точка и учётка|В базе|Сейчас|Разница, ₽|Разница в календарный день',
+              delta(lambda x:names[x.point]+' · '+staff.get((x.point,x.seller),'Без имени')+' · '+str(x.seller or '—')))])
+    return [tab for tab in tables if tab['title']!='Сценарии без сложения' or opportunities]

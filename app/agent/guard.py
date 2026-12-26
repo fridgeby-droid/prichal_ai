@@ -92,7 +92,8 @@ async def diagnostics():
         last=await db.fetchval('SELECT max(business_date) FROM retail_sales WHERE NOT deleted')
     from app.services.daily_reconcile import inspect
     quality=await inspect()
-    return dict(version=APP_VERSION,quality={k:quality.get(k) for k in ('closed_through','missing_load','pending_reconcile','review')},sync=dict(sync) if sync else None,last=last,users=list(map(dict,stats)),
+    from app.services.source_health import snapshot
+    return dict(version=APP_VERSION,health=await snapshot(),quality={k:quality.get(k) for k in ('closed_through','missing_load','pending_reconcile','review')},sync=dict(sync) if sync else None,last=last,users=list(map(dict,stats)),
                 recent=[json.loads(r['value']) if isinstance(r['value'],str) else r['value'] for r in recent])
 
 

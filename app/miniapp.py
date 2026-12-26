@@ -111,18 +111,33 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
                 from app.agent.guard import diagnostics
                 from fastapi.encoders import jsonable_encoder
                 return JSONResponse(jsonable_encoder(await diagnostics()),headers={'Cache-Control':'no-store'})
+            if action=='templates':
+                if not full:raise PermissionError
+                from app.services.report_snapshots import template
+                saved=await p.edit(uid,lambda state:template(state,uid,payload))
+                return JSONResponse({'templates':saved},headers={'Cache-Control':'no-store'})
             if action in ('board','xlsx'):
                 if not full:raise PermissionError
                 from app.services import board
+                from app.services import report_snapshots
+                handle=payload.pop('snapshot',None)
                 import asyncio
                 from fastapi.encoders import jsonable_encoder
                 target=float(str(payload.get('target',0)))
                 if not 0<=target<=1e12:raise ValueError
-                if str(payload.get('view','')).startswith('report_'):
+                if action=='xlsx' and handle is not None:
+                    if not isinstance(handle,str):raise HTTPException(422,'Проверьте параметры.')
+                    try:
+                        doc=report_snapshots.get(uid,'mini',payload,handle)
+                    except ValueError as exc:
+                        raise HTTPException(409,str(exc)) from None
+                elif str(payload.get('view','')).startswith('report_'):
                     from app.services import briefs
                     opts={k:str(payload[k]) for k in ('previous_from','previous_to','observe_to','weights') if k in payload}
                     opts.update({k:int(payload[k]) for k in ('checks','shifts','minimum') if k in payload})
                     if 'rate' in payload:opts['rate']=float(payload['rate'])
+                    if 'goal' in payload:opts['goal']=float(payload['goal'])
+                    if 'weekday' in payload:opts['weekday']=int(payload['weekday'])
                     doc=await briefs.build(payload['view'][7:],str(payload['start']),str(payload['end']),str(payload.get('point','')),source=str(payload.get('product','')),**opts)
                 else:doc=await board.tables(uid,*(str(payload.get(k,'')) for k in ('view','start','end','point','product')),
                                        payload.get('selected',[]),target)
@@ -131,10 +146,10 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
                     content=await asyncio.to_thread(board.workbook,doc)
                     return Response(content,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                                     headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename=prichal.xlsx'})
-                for block in doc['tables']:
-                    block['count']=len(block['rows'])
-                    block['rows']=block['rows'][:100]
-                return JSONResponse(jsonable_encoder(doc),headers={'Cache-Control':'no-store'})
+                handle=report_snapshots.remember(uid,'mini',payload,doc)
+                preview=dict(doc,snapshot=handle,tables=[
+                    dict(t,count=len(t['rows']),rows=t['rows'][:100]) for t in doc['tables']])
+                return JSONResponse(jsonable_encoder(preview),headers={'Cache-Control':'no-store'})
             if action in ('control','charts','sample'):
                 if not full:raise PermissionError
                 from app.services import control
@@ -195,6 +210,7 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
             if full:
                 from app.services.board import SECTIONS
                 extras=dict(auto_tasks=await p.edit(uid,lambda s:bool(s.get('auto_tasks'))),views=desk.VIEWS,day=str(p.closed(p.now())),today=str(p.local(p.now()).date()),
+                            templates=await p.edit(uid,lambda s:s.get('report_templates',[])),
                             weekly_sections=SECTIONS,
                             reports=routines.REPORTS,rules=routines.RULES,
                             routines=await p.edit(uid,lambda s:s.get('routines') or routines.defaults()))
@@ -204,5 +220,7 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
                 headers={'Cache-Control':'no-store'})
     except PermissionError:
         raise HTTPException(403,'Недостаточно прав.') from None
+    except ArithmeticError:
+        raise HTTPException(422,'Не сошлись контрольные итоги. Отчёт не отправлен.') from None
     except (ValueError,KeyError,TypeError):
         raise HTTPException(422,'Проверьте даты, параметры и выбранную точку.') from None

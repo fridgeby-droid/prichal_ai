@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     auto_bonus_repair_enabled: bool = True
     auto_bonus_interval_minutes: int = 10
     auto_source_interval_hours: int = 24
+    auto_prices_timeout_seconds: int = Field(default=900, ge=60, le=3600)
+    ai_health_alerts: bool = False
+    bonus_min_coverage_pct: float = Field(default=99, ge=0, le=100)
     max_manual_sync_days: int = 60
     sync_concurrency: int = 4
     backfill_chunk_days: int = 7

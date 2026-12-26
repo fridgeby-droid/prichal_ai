@@ -219,6 +219,17 @@ async def plan(start=None, end=None, point=None):
             AND ($1::date IS NULL OR s.business_date >= $1)
             AND ($2::date IS NULL OR s.business_date <= $2)
             AND ($3::bigint IS NULL OR s.point_id=$3)''',start,end,point))
+        breakdown=[dict(r) for r in await conn.fetch("""SELECT
+            CASE WHEN s.business_date IS NULL THEN 'undated' WHEN s.is_return THEN 'return' ELSE 'purchase' END AS operation,
+            coalesce(b.status,'MISSING') AS status,
+            CASE WHEN b.status='ERROR' AND b.error_code ~ '^[A-Z0-9_]{1,60}$' THEN b.error_code END AS reason,
+            count(*) AS records
+            FROM retail_sales s LEFT JOIN bonus_observations b USING(point_id,sale_id)
+            WHERE NOT s.deleted AND s.customer_id IS NOT NULL
+            AND ($1::date IS NULL OR s.business_date >= $1)
+            AND ($2::date IS NULL OR s.business_date <= $2)
+            AND ($3::bigint IS NULL OR s.point_id=$3)
+            GROUP BY 1,2,3 ORDER BY 1,2,3""",start,end,point)]
         errors=[dict(r) for r in await conn.fetch('''SELECT b.point_id,b.sale_id,b.error_code,b.attempted_at
             FROM bonus_observations b JOIN retail_sales s USING(point_id,sale_id)
             WHERE b.status='ERROR' AND NOT s.deleted AND s.customer_id IS NOT NULL
@@ -226,7 +237,7 @@ async def plan(start=None, end=None, point=None):
               AND ($2::date IS NULL OR s.business_date <= $2)
               AND ($3::bigint IS NULL OR s.point_id=$3)
             ORDER BY b.attempted_at DESC LIMIT 10''',start,end,point)]
-    return {**counts,'minimum_wait_hours':None,
+    return {**counts,'by_operation':breakdown,'minimum_wait_hours':None,
         'minimum_spacing_hours':round(max(0,counts['pending_requests']-1)*MIN_DELAY/3600,2),
         'pacing':'START_TO_START_ADAPTIVE_3_TO_1_5_SECONDS',
         'minimum_pause_seconds':MIN_DELAY,

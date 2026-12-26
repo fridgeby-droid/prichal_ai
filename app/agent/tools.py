@@ -39,6 +39,10 @@ def tool(fn):
                     if isinstance(task,dict) and task.get('id') and (fn.__name__=='create_followup_task' or bound.arguments.get('action')=='repeat'):
                         state['created_task']=task['id']
                 if pairs:guard.record(state,bound,fn.__name__,output)
+                if pairs and isinstance(output,str):
+                    state['tool_text_bytes']=state.get('tool_text_bytes',0)+len(output.encode('utf-8'))
+                    if state['tool_text_bytes']>110000 and len(output)>1500:
+                        return json.dumps(dict(status='CONTEXT_BUDGET',action='Заверши расчёт по уже полученным итогам. Не запрашивай ещё страницы. Не считай неполную выборку полной.'),ensure_ascii=False)
             return output
         except Exception as exc:
             if state is not None:state.setdefault('calls',[]).append(fn.__name__+':'+type(exc).__name__)
@@ -65,13 +69,11 @@ def _dump(data: dict | list) -> str:
     if len(encoded)>32000 and isinstance(data,list):
         return json.dumps(dict(error='REPORT_TOO_LARGE',count=len(data),action='Уточните фильтр'),ensure_ascii=False)
     if len(encoded)>32000 and isinstance(data,dict):
-        import copy
-        compact=copy.deepcopy(data)
         def reduce_rows(v):
             if isinstance(v,list):return [reduce_rows(x) for x in v[:12]]
             if isinstance(v,dict):return {k:reduce_rows(x) for k,x in v.items()}
             return v
-        compact=reduce_rows(compact)
+        compact=reduce_rows(data)
         compact['preview_only']='Неполная выборка. Не суммируй строки, не делай выводов по отсутствующим записям. Уточни период.'
         encoded=json.dumps(compact,ensure_ascii=False,default=str)
         if len(encoded)>32000:return json.dumps(dict(error='REPORT_TOO_LARGE',action='Сузьте выборку'),ensure_ascii=False)

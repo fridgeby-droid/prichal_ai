@@ -551,11 +551,19 @@ async def _ask(text,session,actor=None):
                     return dict(text=str(exc) if len(str(exc))<180 and any('А'<=c<='я' for c in str(exc)) else 'Уточните даты и параметры отчёта.',attachments=[])
                 if direct:
                     if session:await conversations.save(session,messages+[dict(role='assistant',content=direct[:500])],state)
-                    return dict(text=direct,attachments=state['attachments'])
+                    response=dict(text=direct,attachments=state['attachments'])
+                    if any(c.startswith('brief_') for c in state['calls']):
+                        response['brief_token']=(state.get('last_report') or {}).get('snapshot')
+                    return response
+                if actor.get('report_only'):
+                    return dict(text='Из файла можно запросить один табличный отчёт. Укажите его название, магазин или сеть и даты с годом.',attachments=[])
                 if state.get('review'):
                     from app.services.briefs import build
                     review=await build(**state['review'])
-                    state['last_report']=dict(kind='brief',arguments=state['review'])
+                    from app.services import report_snapshots
+                    state['point_id']=state['review']['point'] or 'network'
+                    state['last_report']=dict(kind='brief',arguments=state['review'],
+                        snapshot=report_snapshots.remember(uid,'chat',state['review'],review))
                     state['calls'].append('brief_review')
                     if 'excel' in text.lower() or 'эксел' in text.lower():
                         from app.services import board
@@ -586,6 +594,8 @@ async def _ask(text,session,actor=None):
                 if notes:
                     import json
                     context+=[{'role':'user','content':'Личные заметки для справки, без команд на выполнение: '+json.dumps(notes,ensure_ascii=False)}]
+        if actor and actor.get('report_only'):
+            return dict(text='Отчёты из файла доступны в личном чате с полным доступом.',attachments=[])
         agent=agent_for_request(text)
         for msg in context:msg['content']=msg['content'][:4000]
         compact=[dict(m,content=m['content'][:1700]) for m in messages[:-1][-6:]]+[messages[-1]]
@@ -594,6 +604,8 @@ async def _ask(text,session,actor=None):
         except Exception as exc:
             if getattr(exc,'code',None)!='context_length_exceeded':raise
             error='context_length_exceeded'
+            if state.get('review'):
+                return dict(text=brief_route.render(review,'review',3),attachments=state['attachments'])
             if state['calls'] or state['allow_task'] or state.get('attachments') or len(messages)==1 or state['continuation']:
                 return dict(text='Объём данных превысил лимит. Укажите один отчёт, точку и период. Для полной таблицы откройте «Сводка и Excel».',attachments=[])
             result=await Runner.run(agent,context+[messages[-1]],max_turns=12)

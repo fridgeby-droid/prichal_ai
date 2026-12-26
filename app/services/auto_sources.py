@@ -1,6 +1,7 @@
 """One durable, sequential worker. Sales are selected before background jobs."""
 import asyncio
 import logging
+from time import monotonic
 from datetime import datetime, timedelta, timezone
 
 from app.config import get_settings
@@ -106,14 +107,16 @@ async def tick():
             job=select_job(state,settings,now())
             if job is None: return
             old=state.get(job,{})
-            state[job]={**old,'status':'RUNNING','started_at':now().isoformat(),
-                        'finished_at':None,'error_code':None}
+            timeout={'catalog':1200,'sales':7200,'prices':getattr(settings,'auto_prices_timeout_seconds',900)}.get(job,300)
+            state[job]={k:v for k,v in old.items() if k not in ('result','error_type','elapsed_seconds','next','price_stage')}
+            state[job].update(status='RUNNING',started_at=now().isoformat(),
+                              finished_at=None,error_code=None,timeout_seconds=timeout)
             await maintenance.save(KEY,state)
             logger.info('Automatic source update started: %s',job)
+            started=monotonic()
             try:
                 async with keep_lock_alive(conn):
                     # Catalog restarts from the last complete snapshot if interrupted.
-                    timeout=1200 if job=='catalog' else 300 if job!='sales' else 7200
                     result=await asyncio.wait_for(execute_job(job,settings),timeout=timeout)
                 status=result.get('status')
                 if status=='BUSY' or result.get('error_code') in ('BONUS_LOADER_ALREADY_RUNNING','MAINTENANCE_ALREADY_RUNNING'):
@@ -138,6 +141,13 @@ async def tick():
                 elif status in ('COMPLETED','BATCH_FINISHED','LOCAL_SALES_PROCESSED'):
                     state[job].update(status='OK',last_success_at=now().isoformat(),result=result)
                     delay=60 if job=='bonuses_new' and status=='BATCH_FINISHED' else interval(job,settings)
+                    if job=='prices' and result.get('cycle_started'):
+                        age=(now()-timestamp(result['cycle_started'])).total_seconds()
+                        if age>=delay:
+                            delay=60
+                            state[job]['refresh_due']=True
+                        else:
+                            state[job].pop('refresh_due',None)
                     if job=='sales':
                         state.setdefault('reconcile',{})['next_run_at']=now().isoformat()
                         if getattr(settings,'auto_bonus_repair_enabled',False):
@@ -161,8 +171,13 @@ async def tick():
                     await maintenance.save(KEY,state)
                     return
                 state[job].update(status='ERROR',**error_details(exc))
+                if job=='prices' and isinstance(exc,TimeoutError):
+                    state[job]['error_code']='PRICE_UPDATE_TIMEOUT'
+                    stage=await read_state(maintenance.state_key(job,True)) or {}
+                    state[job]['price_stage']=stage.get('current_stage')
                 delay=300 if job=='sales' else 86400 if job=='bonuses_errors' else 3600
-            state[job].update(finished_at=now().isoformat(),next_run_at=(now()+timedelta(seconds=delay)).isoformat())
+            state[job].update(finished_at=now().isoformat(),elapsed_seconds=round(monotonic()-started,2),
+                              next_run_at=(now()+timedelta(seconds=delay)).isoformat())
             await maintenance.save(KEY,state)
             logger.info('Automatic source update finished: %s status=%s',job,state[job]['status'])
         finally:
@@ -177,6 +192,9 @@ async def run_loop(bot=None):
             if bot and cfg.auto_sync_enabled and cfg.auto_sources_enabled and cfg.auto_bonus_repair_enabled:
                 from app.services.bonus_history import notify
                 await notify(bot)
+            if bot and getattr(cfg,'ai_health_alerts',False) and cfg.telegram_owner_id:
+                from app.services.source_health import alert
+                await alert(bot,cfg)
         except asyncio.CancelledError:
             raise
         except Exception:
