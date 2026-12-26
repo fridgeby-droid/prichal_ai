@@ -13,7 +13,7 @@ from app.services.control import ratio
 from app.db.database import pool
 
 SALES=f"""SELECT s.point_id,s.sale_id,s.customer_id,s.business_date,s.seller_id,s.seller_name,
- s.business_shift_type,s.total_price,s.sale_number,s.total_discount,s.sale_datetime,
+ s.business_shift_type,s.total_price,s.customer_name,s.sale_number,s.total_discount,s.sale_datetime,
  b.status,b.response,{BONUS_CURRENT} AS fresh,t.name store
  FROM retail_sales s JOIN retail_stores t USING(point_id)
  LEFT JOIN bonus_observations b USING(point_id,sale_id)
@@ -35,6 +35,8 @@ class Sale:
     inc:D|None=None
     spent:D|None=None
     items:list=field(default_factory=list)
+    buyer:str=""
+    when:object=None
 
     def basket(self):
         draft=addon=False
@@ -42,7 +44,7 @@ class Sale:
         for key,name,cat,unit,q,v in self.items:
             if 'розлив' in cat.casefold():
                 draft=True
-                if unit.lower().strip('. ') in ('л','литр','лтр','литра','литров','l'):liters+=q
+                if (unit or '').lower().strip('. ') in ('л','литр','лтр','литра','литров','l'):liters+=q
             elif ci.matches('снеки|рыба',name,cat):
                 addon=True
                 value+=v
@@ -82,7 +84,8 @@ def cohorts(rows,a,b,end,first):
         count=sum(any(first[k]<x.day<=first[k]+DAY*n for x in customers[k]) for k in valid)
         ret.append(dict(days=n,eligible=len(valid),returned=count,pct=ratio(count,len(valid),100)))
     return dict(new=len(customers),retention=ret,through=end,
-        no_repeat=sum(len({x.day for x in v})==1 for v in customers.values()),
+        no_repeat=sum(len(v)==1 for v in customers.values()),
+        single_visit_day=sum(len({x.day for x in v})==1 for v in customers.values()),
         purchases=summary([x for v in customers.values() for x in v]),
         basis='Первая наблюдаемая покупка в выбранной области. Повтор с другого бизнес-дня. Все суммы по дату наблюдения.')
 
@@ -158,7 +161,7 @@ def abc(rows,a,b):
         values=[float(g['months'][m]) for m in months]
         cv=pstdev(values)/mean(values) if complete and mean(values)>0 else None
         xyz=None if cv is None else 'X' if cv<=.10 else 'Y' if cv<=.25 else 'Z'
-        out.append(dict(id=sku,name=g['name'],unit=u,amount=g['value'],share=ratio(g['value'],total,100),
+        out.append(dict(id=sku,name=g['name'],unit=u,category=g['cat'],amount=g['value'],share=ratio(g['value'],total,100),
                         abc=label,xyz=xyz,cv_percent=round(cv*100,2) if cv is not None else None,monthly=values))
     return dict(rows=out,months=months,amount=total,classes=Counter((r['abc'] or '?')+(r['xyz'] or '?') for r in out),
                 basis='ABC по сумме до позиции 80/95%. XYZ по количеству, границы 10/25%. От трёх полных месяцев с записями каждый день. Без строки SKU учтено 0 наблюдаемых единиц.')
@@ -304,7 +307,7 @@ def rank(rows,pay,shifts,names,min_checks,min_shifts,weights):
         metrics=dict(average=p['average'],snack_pct=b['snack_pct'],per_shift=ratio(r['amount'],r['n']),
                      lines=b['lines'],card_pct=ratio(b['with_card'],len(v),100) if not b['unknown'] else None)
         ok=p['checks']>=min_checks and r['n']>=min_shifts and all(metrics[key] is not None or not weight for key,weight in zip(keys,w))
-        teams[k,t].append(dict(store=names[k],shift=t,id=str(s),seller=r['seller'],checks=p['checks'],
+        teams[k,t].append(dict(store=names[k],point_id=k,work_amount=r["amount"],shift=t,id=str(s),seller=r['seller'],checks=p['checks'],
                          shifts=r['n'],eligible=ok,**metrics))
     out=[]
     for team in teams.values():
@@ -388,8 +391,8 @@ def monthly(rows,pay,names,a,b,catalog):
         for _,_,cat,_,_,value in x.items:cats[cat or 'Без категории']+=value
     tables.append(table('Категории',['Категория','Сумма'],[list(x) for x in cats.most_common()]))
     classes=abc(rows,a,b)
-    tables.append(table('ABC XYZ',['Товар','Код','Ед.','ABC','XYZ','Вариация, %',*months],
-                  [[r['name'],r['id'],r['unit'],r['abc'],r['xyz'],r['cv_percent'],*r['monthly']] for r in classes['rows']]))
+    tables.append(table('ABC XYZ',['Товар','Код','Ед.','ABC','XYZ','Вариация, %',*months,'Категория','Сумма, ₽','Доля, %'],
+                  [[r['name'],r['id'],r['unit'],r['abc'],r['xyz'],r['cv_percent'],*r['monthly'],r['category'],r['amount'],r['share']] for r in classes['rows']]))
     tables.append(table('Клиенты',['ID','Покупок','Дней','Сумма','Средняя покупка','К начислению','Списано','Неизвестно'],
         [[str(k),len(v),len({x.day for x in v}),s['amount'],s['average'],s['bonus_inc'],s['spent'],s['unknown']]
          for k,v in group((x for x in rows if x.customer is not None),lambda x:x.customer).items() for s in [summary(v)]]))
@@ -413,6 +416,8 @@ async def read(conn,a,b,pid,need_items):
         x=Sale(r['point_id'],r['sale_id'],r['business_date'],r['customer_id'],r['total_price'],
                r['seller_id'],r['seller_name'],r['business_shift_type'],card,
                inc if card=='with_card' else None,spent if card=='with_card' else None)
+        x.buyer=r.get("customer_name") or ""
+        x.when=r.get("sale_datetime")
         sales[x.point,x.id]=x
     mapping={}
     if need_items:
@@ -490,8 +495,8 @@ async def run(view,a,b,pid,prior,last,end,minimum,checks,shifts,weights,shift=''
             doc=monthly(now,pay,{k:v for k,v in names.items() if not pid or k==pid},a,b,catalog)
             mix=tenders.Breakdown('store')
             async for r in conn.cursor(tenders.SQL,a,b,pid,None,'',prefetch=800):mix.feed(r)
-            doc['tables'].append(dict(title='Финансы',headers=['Магазин','Наличные','Банк','Смешанных покупок','Не распределено'],
-                rows=[[r['store'],s['cash'],s['bank'],s['mixed'],s['unknown']] for i in range(0,len(names),25)
+            doc['tables'].append(dict(title='Финансы',headers=['Магазин','Наличные','Банк','Смешанных покупок','Не распределено','Сертификаты','Зарплата','Всего'],
+                rows=[[r['store'],s['cash'],s['bank'],s['mixed'],s['unknown'],s['certificate'],s['salary'],s['total']] for i in range(0,len(names),25)
                       for r in mix.report(i)['groups'] for s in [r['sales']]]))
             return doc
         if view=='team':

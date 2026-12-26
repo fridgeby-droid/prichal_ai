@@ -25,6 +25,7 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 
 _agent_semaphore = asyncio.Semaphore(2)
+_pending_reports = {}
 _sync_lock = asyncio.Lock()
 _current_sync_task: asyncio.Task | None = None
 _current_backfill_task: asyncio.Task | None = None
@@ -1898,6 +1899,16 @@ async def morning(message: Message) -> None:
     await message.answer(await preview(message.from_user.id),parse_mode=None)
 
 
+@router.message(Command("cancelreport"))
+async def cancel_report(message: Message):
+    if not _allowed(message):return await _reject(message)
+    task=_pending_reports.get(conversation_key(message))
+    if task and not task.done():
+        task.cancel()
+        await message.answer('Останавливаю расчёт. Уже выполненные действия сохранятся.')
+    else:await message.answer('Активного отчёта нет.')
+
+
 @router.message(F.text)
 async def ai_text(message: Message, request_text: str = '') -> None:
     if not _allowed(message):
@@ -1908,12 +1919,34 @@ async def ai_text(message: Message, request_text: str = '') -> None:
     if not text:
         return
 
+    key=conversation_key(message)
+    if key in _pending_reports:
+        await message.answer("Предыдущий запрос ещё выполняется. Для отмены отправьте /cancelreport")
+        return
+    logger.info("Agent incoming update message=%s chars=%s",message.message_id,len(text))
     status = await message.answer("🤖 Анализирую…")
 
     try:
-        async with _agent_semaphore:
-            response = await ask_with_files(text,conversation_key(message),personal_actor(message))
-            answer = response['text']
+        async def execute():
+            async with _agent_semaphore:
+                return await ask_with_files(text,key,personal_actor(message))
+        if key in _pending_reports:
+            await status.edit_text("Дождитесь предыдущего ответа или отправьте /cancelreport")
+            return
+        task=_pending_reports[key]=asyncio.create_task(execute())
+        try:
+            response=await asyncio.wait_for(task,timeout=180)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():raise
+            await status.edit_text("Расчёт остановлен.")
+            return
+        except TimeoutError:
+            logger.warning("Agent timeout message=%s",message.message_id)
+            await status.edit_text("Истекло время расчёта. Выберите меньший период или один отчёт.")
+            return
+        finally:
+            _pending_reports.pop(key,None)
+        answer=response['text']
 
         if not answer:
             answer = "Не удалось сформировать ответ."

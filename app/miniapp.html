@@ -38,6 +38,14 @@ input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{w
 #boardResults td:first-child,#boardResults th:first-child{text-align:left;white-space:normal;min-width:106px;max-width:180px;overflow-wrap:anywhere}
 #boardResults .meter{height:6px;border-radius:4px;background:#159572;margin:5px 0 0 auto}
 #boardResults h2{overflow-wrap:anywhere}
+.scroll table{border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.scroll th{position:sticky;top:0;z-index:2}
+.scroll td:first-child,.scroll th:first-child{position:sticky;left:0;background:#f4faf8;max-width:42vw;white-space:normal;z-index:1}
+.scroll th:first-child{z-index:3;background:#def1ea}
+#boardResults section.wide{position:fixed;inset:0;z-index:99;margin:0;border-radius:0;overflow:auto}
+#boardResults .wide .scroll{max-height:80vh}
+#boardResults .expand{font-size:13px;width:auto;background:#e3f2ee;color:#10564c;padding:6px 12px;margin:2px 0 8px}
+#boardResults .heat td:not(:first-child){font-weight:600;border:1px solid white;border-radius:5px}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js"></script><script defer src="/miniapp/ui.js"></script></head>
 <body><main><header><small>ПРИЧАЛ AI</small><h1 id="heading">Личные настройки</h1><p id="role">Проверяем доступ…</p></header>
@@ -48,6 +56,25 @@ input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{w
 <section id="diagPanel" hidden><button id="diagOpen" type="button">Диагностика и расходы AI</button><div id="diagData"></div></section>
 <section><form id="boardForm">
 <label>Отчёт<select id="boardKind">
+<optgroup label="Покупатели">
+<option value="report_rfm">Давность, частота и расходы</option>
+<option value="report_bonus">Бонусы и повторные визиты</option>
+<option value="report_cohort">Удержание по первой точке</option>
+<option value="report_habits">Товары новых и постоянных</option>
+<option value="report_migration">Миграция из магазина</option>
+<option value="report_vip">Потерянные VIP по сети</option></optgroup>
+<optgroup label="Управление">
+<option value="report_review">Динамика и вклад факторов</option>
+<option value="report_forecast">Прогноз следующего месяца</option>
+<option value="report_finance">Оплаты и комиссия</option>
+<option value="report_team">Рейтинг и сверка смен</option>
+<option value="report_abc">Матрица ABC/XYZ</option>
+<option value="report_pairs">Товарные пары</option>
+<option value="report_switches">Переходы между сортами</option></optgroup>
+<optgroup label="Акция ПРИЧАЛ">
+<option value="report_sets">Комплекты и номера</option>
+<option value="report_action">Покупки без букв</option>
+<option value="report_letters_rank">Рейтинг продаж букв</option></optgroup>
 <option value="letters">Буквы · смены и продавцы</option>
 <option value="book">Книга по месяцам и точкам</option>
 <option value="network">Сравнение магазинов</option><option value="team">Продавцы</option>
@@ -58,6 +85,12 @@ input[type=checkbox]{width:22px;height:22px;accent-color:#147d69;flex:none}pre{w
 <div class="dates"><label>С<input type="date" required id="boardStart"></label><label>По<input type="date" required id="boardEnd"></label></div>
 <label id="boardShop">Магазин<select id="boardPoint"></select></label>
 <details id="boardFilter"><summary>Выбрать магазины</summary><p>Пустой список включает всю сеть.</p><div id="boardStores"></div></details>
+<div id="basePeriod" hidden><p>База сравнения. Пусто — предыдущий период.</p><div class="dates"><label>С<input id="baseFrom" type="date"></label><label>По<input id="baseTo" type="date"></label></div></div>
+<label id="obScope" hidden>Наблюдать по<input id="obDate" type="date"></label>
+<label id="pairScope" hidden>Точное название товара<input id="pairName" maxlength="140"></label>
+<label id="rateScope" hidden>Комиссия банка, %<input type="number" min="0" max="100" step="0.01" id="rateVal"></label>
+<label id="daysScope" hidden>Минимум дней посещения<input id="daysVal" type="number" min="0" max="92"></label>
+<div id="teamScope" hidden><label>Чеков от<input type="number" id="teamChecks" min="1" value="100"></label><label>Смен от<input type="number" id="teamShifts" min="1" value="5"></label><label>Веса в % · средний чек, допродажи, выручка за смену, наполняемость, карты<input id="teamWeights" value="25,25,20,15,15"></label></div>
 <label id="boardAim" hidden>Цель на месяц, ₽<input type="number" step="0.01" min="0" id="boardTarget" placeholder="Из сохранённых целей"></label>
 <button>Показать</button></form>
 <button class="alt" hidden id="boardExport">Скачать Excel</button></section>

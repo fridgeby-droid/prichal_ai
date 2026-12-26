@@ -61,7 +61,21 @@ def _dump(data: dict | list) -> str:
         'investigation','store_card','morning','attention','basket_diagnosis'}:
         remember_report('unsupported',{'kind':data['kind'],'point_id':data.get('point_id') or '',
             'start':str(data.get('date_from') or ''),'end':str(data.get('date_to') or '')})
-    return json.dumps(data, ensure_ascii=False, default=str)
+    encoded=json.dumps(data, ensure_ascii=False, default=str)
+    if len(encoded)>32000 and isinstance(data,list):
+        return json.dumps(dict(error='REPORT_TOO_LARGE',count=len(data),action='Уточните фильтр'),ensure_ascii=False)
+    if len(encoded)>32000 and isinstance(data,dict):
+        import copy
+        compact=copy.deepcopy(data)
+        def reduce_rows(v):
+            if isinstance(v,list):return [reduce_rows(x) for x in v[:12]]
+            if isinstance(v,dict):return {k:reduce_rows(x) for k,x in v.items()}
+            return v
+        compact=reduce_rows(compact)
+        compact['preview_only']='Неполная выборка. Не суммируй строки, не делай выводов по отсутствующим записям. Уточни период.'
+        encoded=json.dumps(compact,ensure_ascii=False,default=str)
+        if len(encoded)>32000:return json.dumps(dict(error='REPORT_TOO_LARGE',action='Сузьте выборку'),ensure_ascii=False)
+    return encoded
 
 
 @tool

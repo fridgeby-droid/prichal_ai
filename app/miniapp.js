@@ -370,12 +370,23 @@ el('boardForm').oninput=clearBoard;
 el('boardKind').onchange=()=>{
   const kind=el('boardKind').value;
   el('boardFilter').hidden=kind!=='network';el('boardShop').hidden=kind==='network';
+  el('basePeriod').hidden=!['report_review','report_vip','report_migration','report_switches'].includes(kind);
+  el('obScope').hidden=!['report_bonus','report_forecast','report_action','report_cohort'].includes(kind);
+  el('teamScope').hidden=kind!=='report_team';
+  el('rateScope').hidden=kind!=='report_finance';
+  el('pairScope').hidden=kind!=='report_pairs';
+  el('daysScope').hidden=!['report_habits','report_vip','report_migration'].includes(kind);
   el('boardAim').hidden=kind!=='targets';el('boardStart').disabled=kind==='targets';
   clearBoard();
 };
 function boardTable(block){
   const panel=node('section',''),wrap=node('div',''),table=node('table','');
   panel.append(node('h2',block.title));wrap.className='scroll';
+  const expand=node('button','Развернуть');expand.className='expand';expand.type='button';
+  expand.onclick=()=>{expand.textContent=panel.classList.toggle('wide')?'Свернуть':'Развернуть';};panel.append(expand);
+  const heat=block.headers[1]==='Пн'&&block.headers[7]==='Вс';
+  const peak=heat?Math.max(0,...block.rows.flatMap(r=>r.slice(1).filter(Number.isFinite))):0;
+  if(heat){table.className='heat';panel.append(node('p','Чем темнее цвет, тем выше значение. Прочерк — нет данных.'));}
   const headers=node('tr','');
   for(const h of block.headers)headers.append(node('th',h));
   table.append(headers);
@@ -383,6 +394,11 @@ function boardTable(block){
     const tr=node('tr','');
     row.forEach((v,i)=>{
       const td=node('td',v==null?'—':typeof v==='number'?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):v);
+      if(heat&&i>0&&Number.isFinite(v)){
+        const f=peak?v/peak:0;
+        td.style.backgroundColor='hsl(173 54% '+(96-72*f)+'%)';
+        td.style.color=f>0.7?'white':'#062f2d';
+      }
       if(block.headers[i].endsWith('%')&&v!=null){
         const bar=node('div','');bar.className='meter';bar.style.width=Math.max(0,Math.min(100,Number(v)))+'%';td.append(bar);
       }
@@ -403,6 +419,12 @@ el('boardForm').onsubmit=e=>{
     const payload={view,end,start:view==='targets'?end.slice(0,8)+'01':el('boardStart').value,
       selected:view==='network'?selected('boardStores'):[],point:view==='network'?'':el('boardPoint').value,
       target:view==='targets'?Number(el('boardTarget').value):0};
+    if(!el('basePeriod').hidden)Object.assign(payload,{previous_from:el('baseFrom').value,previous_to:el('baseTo').value});
+    if(!el('obScope').hidden)payload.observe_to=el('obDate').value;
+    if(!el('teamScope').hidden)Object.assign(payload,{checks:+el('teamChecks').value,shifts:+el('teamShifts').value,weights:el('teamWeights').value});
+    if(!el('pairScope').hidden)payload.product=el('pairName').value;
+    if(!el('daysScope').hidden)payload.minimum=+el('daysVal').value;
+    if(!el('rateScope').hidden&&el('rateVal').value)payload.rate=+el('rateVal').value;
     const data=await api('board',payload);
     el('boardResults').append(node('h2',data.title));
     for(const block of data.tables)boardTable(block);

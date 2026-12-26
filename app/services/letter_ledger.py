@@ -62,6 +62,9 @@ def analyze(lines):
         line['active']=[]
         for sn in set(line['serials'] or []):
             k=(line['product'],sn)
+            if not str(sn).isascii() or not str(sn).isdigit():
+                notes.append('Проверьте формат номера')
+                continue
             if sold[k]>1:notes.append('Повтор продажи')
             if line['is_return']:continue
             if k in returned:notes.append('Есть отметка возврата')

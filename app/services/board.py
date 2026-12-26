@@ -93,6 +93,9 @@ async def report(uid,view,start,end,point='',product='',change='',weekday=-1,by=
 
 
 async def tables(uid,view,start,end,point='',product='',selected=None,target=0):
+    if view.startswith('report_') or view=='hours':
+        from app.services import briefs
+        return await briefs.build(view.removeprefix('report_'),start,end,point,source=product)
     if view=='letters':
         from app.services import letter_shifts
         return letter_shifts.tables(await letter_shifts.report(start,end,point))
@@ -197,9 +200,22 @@ def workbook(doc):
             sheet.column_dimensions['D'].width=24
             sheet.column_dimensions['E'].width=30
             sheet.freeze_panes='G3'
-        if table['title']=='Нагрузка':
+        if table['title'] in ('Нагрузка','Чеки в день','Выручка за день','Средний чек'):
             from openpyxl.formatting.rule import ColorScaleRule
             sheet.conditional_formatting.add('B3:H26',ColorScaleRule(start_type='min',start_color='E5F5EF',end_type='max',end_color='F49A51'))
+        if table['title'] in ('ABC XYZ','Матрица'):
+            column=2 if table['headers'][1]=='Класс' else 1 if table['headers'][0]=='Класс' else 4
+            for cell in list(sheet.columns)[column-1][2:]:
+                code=str(cell.value)[:1]
+                if code in ('A','B','C'):
+                    cell.fill=PatternFill('solid',fgColor={'A':'B8EADB','B':'FBE5A8','C':'F9D6C4'}[code])
+        if table['title']=='Дневной прогноз' and 3<=sheet.max_row<=33:
+            from openpyxl.chart import LineChart, Reference
+            chart=LineChart()
+            chart.title='Прогноз и факт, ₽'
+            for col in (3,8):chart.add_data(Reference(sheet,min_col=col,min_row=2,max_row=sheet.max_row),titles_from_data=True)
+            chart.set_categories(Reference(sheet,min_col=2,min_row=3,max_row=sheet.max_row))
+            sheet.add_chart(chart,'K3')
         sheet.auto_filter.ref='A2:'+get_column_letter(sheet.max_column)+str(sheet.max_row)
     out=BytesIO();wb.save(out)
     return out.getvalue()

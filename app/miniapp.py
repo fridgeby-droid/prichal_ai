@@ -118,7 +118,13 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
                 from fastapi.encoders import jsonable_encoder
                 target=float(str(payload.get('target',0)))
                 if not 0<=target<=1e12:raise ValueError
-                doc=await board.tables(uid,*(str(payload.get(k,'')) for k in ('view','start','end','point','product')),
+                if str(payload.get('view','')).startswith('report_'):
+                    from app.services import briefs
+                    opts={k:str(payload[k]) for k in ('previous_from','previous_to','observe_to','weights') if k in payload}
+                    opts.update({k:int(payload[k]) for k in ('checks','shifts','minimum') if k in payload})
+                    if 'rate' in payload:opts['rate']=float(payload['rate'])
+                    doc=await briefs.build(payload['view'][7:],str(payload['start']),str(payload['end']),str(payload.get('point','')),source=str(payload.get('product','')),**opts)
+                else:doc=await board.tables(uid,*(str(payload.get(k,'')) for k in ('view','start','end','point','product')),
                                        payload.get('selected',[]),target)
                 if action=='xlsx':
                     from fastapi.responses import Response
@@ -198,5 +204,5 @@ async def api(action:str,payload:dict,authorization:str=Header(default='')):
                 headers={'Cache-Control':'no-store'})
     except PermissionError:
         raise HTTPException(403,'Недостаточно прав.') from None
-    except ValueError:
-        raise HTTPException(422,'Проверьте ID, настройки и выбранную точку.') from None
+    except (ValueError,KeyError,TypeError):
+        raise HTTPException(422,'Проверьте даты, параметры и выбранную точку.') from None
